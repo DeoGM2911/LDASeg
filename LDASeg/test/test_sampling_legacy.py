@@ -1,4 +1,7 @@
 """
+[LEGACY] This test targets the original LDSeg_mod.py.
+For new split-module tests, see: test_label_vae.py, test_denoiser.py, test_ldaseg.py
+
 Verification script for LDSeg_mod sampling utilities.
 
 1. Initializes dummy model and diffusion process (short steps).
@@ -12,7 +15,7 @@ import sys
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
-from LDSeg_mod import build_ldseg_from_config
+from LDSeg_mod_legacy import build_ldseg_from_config
 from sampling import sample_segmentation, get_distribution_params
 from script_util import create_gaussian_diffusion
 

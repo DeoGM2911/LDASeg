@@ -1,3 +1,7 @@
+"""
+[LEGACY] This test targets the original LDSeg_mod.py.
+For new split-module tests, see: test_label_vae.py, test_denoiser.py, test_ldaseg.py
+"""
 import unittest
 import torch
 import os
@@ -10,7 +14,7 @@ import tempfile
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
-from LDSeg_mod import build_ldseg_from_config
+from LDSeg_mod_legacy import build_ldseg_from_config
 from sampling import compute_metrics_for_dataloader
 from script_util import create_gaussian_diffusion
 

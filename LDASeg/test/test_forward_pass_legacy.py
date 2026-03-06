@@ -1,4 +1,7 @@
 """
+[LEGACY] This test targets the original LDSeg_mod.py.
+For new split-module tests, see: test_label_vae.py, test_denoiser.py, test_ldaseg.py
+
 Verification script for LDSeg_mod end-to-end forward pass with LIDC dataloader.
 
 1. Creates a temporary dummy LIDC dataset structure (images + labels).
@@ -17,7 +20,7 @@ from skimage import io
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from dataloader import LIDCDataset
-from LDSeg_mod import build_ldseg_from_config
+from LDSeg_mod_legacy import build_ldseg_from_config
 
 def create_dummy_data(root_dir):
     # Create valid sample folder structure

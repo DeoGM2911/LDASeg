@@ -1,4 +1,7 @@
 """
+[LEGACY] This test targets the original LDSeg_mod.py.
+For new split-module tests, see: test_label_vae.py, test_denoiser.py, test_ldaseg.py
+
 Verification script for training pipeline.
 1. Creates dummy data.
 2. Updates train_config.ini to point to dummy data and limit epochs to 1.
