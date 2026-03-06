@@ -1,10 +1,13 @@
+# Author: Dung Dinh Tran - dung20042911@gmail.com
+
+
 """
 End-to-end LDSeg model (PyTorch).
 
 Combines:
-  - The four segmentation model components from ``utilities.model_torch``
+  - The four segmentation model components from ``model``
     (LabelEncoder, LabelDecoder, ImageEncoder, Denoiser)
-  - The probabilistic distribution modules from ``guided_diffusion/distribution.py``
+  - The probabilistic distribution modules from ``distribution.py``
     (AxisAlignedConvGaussian for prior & posterior)
 
 All hyperparameters are loaded from ``model_config.ini``.
@@ -18,7 +21,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.distributions import Independent, Normal, kl
 
-from model_torch import (
+from model import (
     LabelEncoder,
     LabelDecoder,
     ImageEncoder,
@@ -330,7 +333,7 @@ def _bool_list(cfg, section, key):
     return [x.strip().lower() in ("true", "1", "yes") for x in cfg.get(section, key).split(",")]
 
 
-def build_ldseg_from_config(config_path: str = "model_config.ini") -> LDSeg:
+def build_ldseg_from_config(config_path: str = "config/model_config.ini") -> LDSeg:
     """Build the complete LDSeg model from an INI config file.
 
     Parameters

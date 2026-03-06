@@ -8,10 +8,14 @@ Verification script for LDSeg_mod end-to-end forward pass with LIDC dataloader.
 5. Verifies shapes and cleanup.
 """
 import os
+import sys
 import shutil
 import numpy as np
 import torch
 from skimage import io
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+
 from dataloader import LIDCDataset
 from LDSeg_mod import build_ldseg_from_config
 
@@ -63,7 +67,7 @@ def test_forward_pass():
         mask = mask.unsqueeze(0)
         
         # 3. Model & Config
-        config_path = 'model_config.ini'
+        config_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'config', 'model_config.ini'))
         import configparser
         cfg = configparser.ConfigParser()
         cfg.read(config_path)

@@ -1,0 +1,1 @@
+Mini version without VAE-KL or EMA updates for the model

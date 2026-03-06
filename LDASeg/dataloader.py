@@ -1,3 +1,6 @@
+# Author: Dung Dinh Tran - dung20042911@gmail.com
+
+
 """
 Data loader for the LIDC dataset.
 
@@ -19,7 +22,7 @@ The loader:
   3. Scales by 1/255.
   4. Optionally applies data augmentation (geometric + intensity).
   5. Returns:
-        - image: (4, H, W) tensor (grayscale image repeated 4×, matching the original lidcloader)
+        - image: (4, H, W) tensor (grayscale image repeated 4x, matching the original lidcloader)
        - label: (1, H, W) tensor (randomly sampled from label0..3)
        - path:  (optional, if test_flag=True) path to image file
 """

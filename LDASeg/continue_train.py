@@ -1,3 +1,5 @@
+# Author: Dung Dinh Tran - dung20042911@gmail.com
+
 """
 Continue training LDSeg_mod from a checkpoint.
 

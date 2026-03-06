@@ -13,9 +13,12 @@ import configparser
 import numpy as np
 from skimage import io
 
-TEMP_DATA_DIR = 'temp_lidc_train_data'
-TEMP_LOG_DIR = 'temp_training_logs'
-CONFIG_FILE = 'train_config_test.ini'
+PARENT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+TEST_DIR = os.path.abspath(os.path.dirname(__file__))
+
+TEMP_DATA_DIR = os.path.join(TEST_DIR, 'temp_lidc_train_data')
+TEMP_LOG_DIR = os.path.join(TEST_DIR, 'temp_training_logs')
+CONFIG_FILE = os.path.join(TEST_DIR, 'train_config_test.ini')
 
 def create_dummy_data():
     sample_dir = os.path.join(TEMP_DATA_DIR, 'sample_001')
@@ -35,7 +38,10 @@ def create_dummy_data():
 def create_test_config():
     # Read template config
     config = configparser.ConfigParser()
-    config.read('train_config.ini')
+    train_config_path = os.path.join(PARENT_DIR, 'config', 'train_config.ini')
+    if not os.path.exists(train_config_path):
+        raise FileNotFoundError(f"Missing {train_config_path}")
+    config.read(train_config_path)
     
     # Modify for testing
     config['Data']['DatasetDir'] = TEMP_DATA_DIR
@@ -52,9 +58,10 @@ def create_test_config():
 
 def run_training():
     print("Running training script...")
-    cmd = ['python', 'train.py', '--config', CONFIG_FILE]
+    train_script = os.path.join(PARENT_DIR, 'train.py')
+    cmd = ['python', train_script, '--config', os.path.abspath(CONFIG_FILE)]
     try:
-        output = subprocess.check_output(cmd, stderr=subprocess.STDOUT)
+        output = subprocess.check_output(cmd, stderr=subprocess.STDOUT, cwd=PARENT_DIR)
         print("Training script finished successfully.")
         print(output.decode('utf-8'))
     except subprocess.CalledProcessError as e:

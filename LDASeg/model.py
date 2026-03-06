@@ -1,9 +1,7 @@
+# Author: Dung Dinh Tran - dung20042911@gmail.com
+
+
 """
-Native PyTorch model definitions for LDSeg (2-D segmentation).
-
-Architecturally identical to the TF/Keras originals in ``utilities/model.py``
-but written as ``nn.Module``s with PyTorch (NCHW) conventions.
-
 The four models are:
     1. LabelEncoder   — compress a binary mask into a latent code
     2. LabelDecoder   — reconstruct a segmentation from the denoised latent
@@ -13,8 +11,6 @@ The four models are:
 Every model class exposes its hyper-parameters as constructor arguments so
 that layer counts, filter widths, attention heads, etc. can be changed
 without editing the source.
-
-Author: auto-ported from Fahim Ahmed Zaman's TF implementation
 """
 
 import math

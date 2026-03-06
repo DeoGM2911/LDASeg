@@ -1,3 +1,6 @@
+# Author: Dung Dinh Tran - dung20042911@gmail.com
+
+
 """
 Detailed parameter breakdown for each LDSeg sub-module.
 
@@ -11,7 +14,7 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 import torch.nn as nn
 from LDSeg_mod import build_ldseg_from_config
-from utilities.model_torch import (
+from model import (
     ResConvBlock, ConvBlock, DenoiserResBlock,
     AttentionBlock, MultiHeadAttentionBlock,
     TimeEmbedding, TimeMLP,

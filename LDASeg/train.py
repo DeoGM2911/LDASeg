@@ -41,7 +41,7 @@ SCRIPT_DIR = os.path.abspath(os.path.dirname(__file__))
 # --- Configuration Parsing ---
 def parse_args():
     parser = argparse.ArgumentParser(description="Train LDSeg model")
-    parser.add_argument('--config', type=str, default='train_config.ini', help='Path to training config file')
+    parser.add_argument('--config', type=str, default='config/train_config.ini', help='Path to training config file')
     return parser.parse_args()
 
 def resolve_path(path, base_dir):

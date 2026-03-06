@@ -1,3 +1,5 @@
+# Author: Dung Dinh Tran - dung20042911@gmail.com
+
 import torch
 import numpy as np
 
@@ -85,21 +87,21 @@ def generalized_energy_distance(preds, gts, nlabels=1, **kwargs):
         per_label_iou = torch.stack(per_label_iou, dim=0)
         return 1.0 - (per_label_iou.sum(dim=0) / len(label_range))
 
-    # Term 1: (2 / (M*N)) * Σ_i Σ_j d(S_i, Y_j) (Cross-term)
+    # Term 1: (Cross-term)
     term1 = 0.0
     for i in range(M):
         for j in range(N):
             term1 += dist_fct(preds[i], gts[j])
     term1 *= 2.0 / (M * N)
 
-    # Term 2: (1 / M²) * Σ_i Σ_j d(S_i, S_j) (Model diversity)
+    # Term 2: (Model diversity)
     term2 = 0.0
     for i in range(M):
         for j in range(M):
             term2 += dist_fct(preds[i], preds[j])
     term2 /= (M ** 2)
 
-    # Term 3: (1 / N²) * Σ_i Σ_j d(Y_i, Y_j) (GT diversity)
+    # Term 3: (GT diversity)
     term3 = 0.0
     for i in range(N):
         for j in range(N):

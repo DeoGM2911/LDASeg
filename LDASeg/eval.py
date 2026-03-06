@@ -1,3 +1,5 @@
+# Author: Dung Dinh Tran - dung20042911@gmail.com
+
 """
 Evaluation script for LDSeg.
 
@@ -20,7 +22,7 @@ from script_util import create_gaussian_diffusion
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Evaluate LDSeg model")
-    parser.add_argument('--config', type=str, default='eval.ini', help='Path to evaluation config file')
+    parser.add_argument('--config', type=str, default='config/eval.ini', help='Path to evaluation config file')
     return parser.parse_args()
 
 def load_config(config_path):

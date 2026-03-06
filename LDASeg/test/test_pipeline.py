@@ -8,6 +8,8 @@ from torch.utils.data import DataLoader, Dataset
 import tempfile
 
 
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+
 from LDSeg_mod import build_ldseg_from_config
 from sampling import compute_metrics_for_dataloader
 from script_util import create_gaussian_diffusion
@@ -40,46 +42,9 @@ class DummyDataset(Dataset):
 class TestPipeline(unittest.TestCase):
     def setUp(self):
         self.test_dir = tempfile.mkdtemp()
-        self.config_path = os.path.join(self.test_dir, 'test_model_config.ini')
-        
-        # Create a minimal model config
-        config = configparser.ConfigParser()
-        config['Model'] = {
-            'InChannels': '1',
-            'OutChannels': '1',
-            'ModelChannels': '32',
-            'NumResBlocks': '1',
-            'ChannelMult': '1,2',
-            'AttentionResolutions': '16', # minimal attention
-            'NumHeads': '1',
-            'UseScaleShiftNorm': 'True',
-            'ResblockUpdown': 'True',
-            'Dropout': '0.0'
-        }
-        config['Diffusion'] = {
-            'ImageSize': '128',
-            'NumChannels': '128', # Latent dim?
-            'NumResBlocks': '1'
-        }
-        config['NoiseScheduler'] = {
-            'Scheduler': 'linear',
-            'Timesteps': '100' # Small but valid number for test
-        }
-        # Needed for AxisAlignedConvGaussian (Prior/Posterior)
-        config['Prior'] = {'NumFilters': '32', 'NoConvsPerBlock': '1', 'LatentDim': '3'} 
-        # The key names here depend on what build_ldseg_from_config expects. 
-        # I might be guessing. Let's try to mock the build function or use existing 'model_config.ini' if available.
-        # But 'model_config.ini' might be large.
-        # Let's rely on 'model_config.ini' existing in CWD or mocking.
-        # For robustness, I'll write the config file based on typical keys I saw in code view.
-        # Actually, let's just use the existing 'model_config.ini' if it exists, otherwise write one.
-        
-        if os.path.exists('model_config.ini'):
-             self.config_path = 'model_config.ini'
-        else:
-             # Fallback: assume standard keys
-             with open(self.config_path, 'w') as f:
-                 config.write(f)
+        self.config_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'config', 'model_config.ini'))
+        if not os.path.exists(self.config_path):
+             raise FileNotFoundError(f"Missing config at {self.config_path}")
 
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
         

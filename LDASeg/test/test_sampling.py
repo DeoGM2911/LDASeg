@@ -10,6 +10,7 @@ import torch
 import os
 import sys
 
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from LDSeg_mod import build_ldseg_from_config
 from sampling import sample_segmentation, get_distribution_params
@@ -20,10 +21,11 @@ def test_sampling():
     print(f"Testing on {device}")
     
     # Init model
-    if not os.path.exists('model_config.ini'):
-        raise FileNotFoundError("model_config.ini not found")
+    config_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'config', 'model_config.ini'))
+    if not os.path.exists(config_path):
+        raise FileNotFoundError(f"{config_path} not found")
         
-    model = build_ldseg_from_config('model_config.ini')
+    model = build_ldseg_from_config(config_path)
     model = model.to(device)
     model.eval()
     
