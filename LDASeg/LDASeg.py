@@ -88,6 +88,7 @@ class LDASeg(nn.Module):
         denoiser: Denoiser,
         prior: AxisAlignedConvGaussian,
         posterior: AxisAlignedConvGaussian,
+        learn_sigma: bool = False,
     ):
         super().__init__()
         self.label_encoder = label_encoder
@@ -96,6 +97,7 @@ class LDASeg(nn.Module):
         self.denoiser = denoiser
         self.prior = prior
         self.posterior = posterior
+        self.learn_sigma = learn_sigma
 
     def forward(
         self,
@@ -154,9 +156,18 @@ class LDASeg(nn.Module):
         # 6. Prior & Posterior distributions
         #    Both operate at latent resolution so that spatial dims match.
         #    Prior  sees (image_embedding, noisy_encoded)
-        #    Posterior sees (image_embedding, denoiser_out)
+        #    Posterior sees (image_embedding, denoiser_eps)
         prior_dist = self.prior(img_embedding, noisy_encoded)
-        posterior_dist = self.posterior(img_embedding, denoiser_out)
+        
+        if self.learn_sigma:
+            # When LearnSigma is enabled, denoiser_out has 2 channels (eps, var)
+            # The posterior expects only the eps channel for calculating KL divergence.
+            C = encoded.shape[1] 
+            denoiser_eps, _ = torch.split(denoiser_out, C, dim=1)
+        else:
+            denoiser_eps = denoiser_out
+            
+        posterior_dist = self.posterior(img_embedding, denoiser_eps)
 
         # 7. KL divergence
         kl_div = kl.kl_divergence(posterior_dist, prior_dist)  # (B,)
@@ -236,6 +247,7 @@ class LDASeg(nn.Module):
 
         # ---- Denoiser ---------------------------------------------------- #
         denoiser = _build_denoiser_from_cfg(cfg)
+        learn_sigma = _bool(cfg, "Denoiser", "LearnSigma") if cfg.has_option("Denoiser", "LearnSigma") else False
 
         # ---- Distribution (prior & posterior) ---------------------------- #
         prior, posterior = _build_distributions_from_cfg(cfg)
@@ -247,6 +259,7 @@ class LDASeg(nn.Module):
             denoiser=denoiser,
             prior=prior,
             posterior=posterior,
+            learn_sigma=learn_sigma,
         )
 
         # Store latent size on the model for use by sampling code
@@ -305,6 +318,11 @@ class LDASeg(nn.Module):
             if "image_encoder_state_dict" in ckpt:
                 image_encoder.load_state_dict(ckpt["image_encoder_state_dict"])
 
+        # Deduce learn_sigma from config
+        denoiser_cfg_parser = configparser.ConfigParser()
+        denoiser_cfg_parser.read(denoiser_config)
+        learn_sigma = _bool(denoiser_cfg_parser, "Denoiser", "LearnSigma") if denoiser_cfg_parser.has_option("Denoiser", "LearnSigma") else False
+
         model = cls(
             label_encoder=label_encoder,
             label_decoder=label_decoder,
@@ -312,6 +330,7 @@ class LDASeg(nn.Module):
             denoiser=denoiser,
             prior=prior,
             posterior=posterior,
+            learn_sigma=learn_sigma,
         )
 
         # Store latent size from VAE config

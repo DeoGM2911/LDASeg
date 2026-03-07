@@ -105,7 +105,8 @@ def get_lr_scheduler(optimizer, config, steps_per_epoch):
 
 # --- Validation ---
 def validate(denoiser, prior, posterior, label_encoder, image_encoder, 
-             val_loader, diffusion, timesteps, criterion_mse, losses_cfg, device):
+             val_loader, diffusion, timesteps, criterion_mse, losses_cfg, device,
+             learn_sigma=False):
     """Validation loop for Denoiser. Returns average validation losses."""
     denoiser.eval()
     prior.eval()
@@ -114,9 +115,11 @@ def validate(denoiser, prior, posterior, label_encoder, image_encoder,
     val_loss_total = 0.0
     val_diff_total = 0.0
     val_kl_total = 0.0
+    val_vb_total = 0.0
 
     lambda_diff = losses_cfg.getfloat('Lambda_Diffusion')
     lambda_kl = losses_cfg.getfloat('Lambda_KL')
+    beta_vb = losses_cfg.getfloat('Beta_VB', fallback=0.001)
 
     from torch.distributions import kl as kl_mod
 
@@ -139,25 +142,46 @@ def validate(denoiser, prior, posterior, label_encoder, image_encoder,
             # Denoiser forward
             denoiser_out = denoiser(noisy_encoded, img_embedding, t)
 
-            # Prior & Posterior
+            # --- Learn Sigma: split output and compute VB loss ---
+            if learn_sigma:
+                C = clean_encoded.shape[1]  # latent channels (1)
+                denoiser_eps, denoiser_var = torch.split(denoiser_out, C, dim=1)
+
+                # VB loss via diffusion._vb_terms_bpd with detached mean
+                frozen_out = torch.cat([denoiser_eps.detach(), denoiser_var], dim=1)
+                vb_terms = diffusion._vb_terms_bpd(
+                    model=lambda *args, r=frozen_out: r,
+                    x_start=clean_encoded,
+                    x_t=noisy_encoded,
+                    t=t,
+                    clip_denoised=False,
+                )
+                loss_vb = vb_terms["output"].mean() * (timesteps / 1000.0)
+            else:
+                denoiser_eps = denoiser_out
+                loss_vb = torch.tensor(0.0, device=device)
+
+            # Prior & Posterior (use eps only, not var channels)
             prior_dist = prior(img_embedding, noisy_encoded)
-            posterior_dist = posterior(img_embedding, denoiser_out)
+            posterior_dist = posterior(img_embedding, denoiser_eps)
 
             # Losses
-            loss_diff = criterion_mse(denoiser_out, noise)
+            loss_diff = criterion_mse(denoiser_eps, noise)
             loss_kl = kl_mod.kl_divergence(posterior_dist, prior_dist).mean()
 
-            loss_total = lambda_diff * loss_diff + lambda_kl * loss_kl
+            loss_total = lambda_diff * loss_diff + lambda_kl * loss_kl + beta_vb * loss_vb
 
             val_loss_total += loss_total.item()
             val_diff_total += loss_diff.item()
             val_kl_total += loss_kl.item()
+            val_vb_total += loss_vb.item()
 
     num_batches = len(val_loader)
     return {
         'loss': val_loss_total / num_batches,
         'diff': val_diff_total / num_batches,
         'kl': val_kl_total / num_batches,
+        'vb': val_vb_total / num_batches,
     }
 
 
@@ -290,8 +314,14 @@ def train(args):
     denoiser_cfg = load_config(denoiser_config_path)
     schedule_type = denoiser_cfg.get('NoiseScheduler', 'Scheduler')
     timesteps = denoiser_cfg.getint('NoiseScheduler', 'Timesteps')
-    diffusion = create_gaussian_diffusion(steps=timesteps, noise_schedule=schedule_type)
-    logging.info(f"Noise scheduler: {schedule_type}, steps: {timesteps}")
+    learn_sigma = denoiser_cfg.getboolean('Denoiser', 'LearnSigma', fallback=False)
+    diffusion = create_gaussian_diffusion(
+        steps=timesteps,
+        noise_schedule=schedule_type,
+        learn_sigma=learn_sigma,
+        rescale_learned_sigmas=learn_sigma,
+    )
+    logging.info(f"Noise scheduler: {schedule_type}, steps: {timesteps}, learn_sigma: {learn_sigma}")
 
     # 8. Optimizer & Scheduler
     all_trainable = (list(denoiser.parameters()) +
@@ -311,6 +341,7 @@ def train(args):
     criterion_mse = nn.MSELoss()
     lambda_diff = train_cfg.getfloat('Losses', 'Lambda_Diffusion')
     lambda_kl = train_cfg.getfloat('Losses', 'Lambda_KL')
+    beta_vb = train_cfg.getfloat('Losses', 'Beta_VB', fallback=0.001)
 
     from torch.distributions import kl as kl_mod
 
@@ -367,15 +398,35 @@ def train(args):
                 # Trainable forward passes
                 denoiser_out = denoiser(noisy_encoded, img_embedding, t)
 
-                # Prior & Posterior
+                # --- Learn Sigma: split output and compute VB loss ---
+                if learn_sigma:
+                    C = clean_encoded.shape[1]  # latent channels (1)
+                    denoiser_eps, denoiser_var = torch.split(denoiser_out, C, dim=1)
+
+                    # VB loss: use detached mean so variance gradients don't
+                    # interfere with the mean (noise) prediction.
+                    frozen_out = torch.cat([denoiser_eps.detach(), denoiser_var], dim=1)
+                    vb_terms = diffusion._vb_terms_bpd(
+                        model=lambda *args, r=frozen_out: r,
+                        x_start=clean_encoded.detach(),
+                        x_t=noisy_encoded.detach(),
+                        t=t,
+                        clip_denoised=False,
+                    )
+                    loss_vb = vb_terms["output"].mean() * (timesteps / 1000.0)
+                else:
+                    denoiser_eps = denoiser_out
+                    loss_vb = torch.tensor(0.0, device=device)
+
+                # Prior & Posterior (use eps only, not var channels)
                 prior_dist = prior(img_embedding, noisy_encoded)
-                posterior_dist = posterior(img_embedding, denoiser_out)
+                posterior_dist = posterior(img_embedding, denoiser_eps)
 
                 # Losses
-                loss_diff = criterion_mse(denoiser_out, noise)
+                loss_diff = criterion_mse(denoiser_eps, noise)
                 loss_kl = kl_mod.kl_divergence(posterior_dist, prior_dist).mean()
 
-                loss_total = lambda_diff * loss_diff + lambda_kl * loss_kl
+                loss_total = lambda_diff * loss_diff + lambda_kl * loss_kl + beta_vb * loss_vb
 
             # Backward
             loss_total.backward()
@@ -393,17 +444,25 @@ def train(args):
 
             epoch_loss += loss_total.item()
 
-            pbar.set_postfix({
+            postfix = {
                 'Loss': f"{loss_total.item():.4f}",
                 'Diff': f"{loss_diff.item():.4f}",
                 'KL': f"{loss_kl.item():.4f}",
-            })
+            }
+            if learn_sigma:
+                postfix['VB'] = f"{loss_vb.item():.4f}"
+            pbar.set_postfix(postfix)
 
-            logging.info(
-                "Epoch %d/%d Batch %d/%d - Loss: %.6f (Diff: %.6f, KL: %.6f)",
-                epoch + 1, epochs, i + 1, num_train_batches,
-                loss_total.item(), loss_diff.item(), loss_kl.item(),
+            log_msg = (
+                "Epoch %d/%d Batch %d/%d - Loss: %.6f (Diff: %.6f, KL: %.6f"
             )
+            log_args = [epoch + 1, epochs, i + 1, num_train_batches,
+                        loss_total.item(), loss_diff.item(), loss_kl.item()]
+            if learn_sigma:
+                log_msg += ", VB: %.6f"
+                log_args.append(loss_vb.item())
+            log_msg += ")"
+            logging.info(log_msg, *log_args)
 
         avg_train_loss = epoch_loss / len(train_loader)
         logging.info(f"Epoch {epoch+1} Train Loss: {avg_train_loss:.6f}")
@@ -419,12 +478,17 @@ def train(args):
 
             val_metrics = validate(denoiser, prior, posterior, label_encoder, image_encoder,
                                    val_loader, diffusion, timesteps, criterion_mse,
-                                   train_cfg['Losses'], device)
+                                   train_cfg['Losses'], device,
+                                   learn_sigma=learn_sigma)
             avg_val_loss = val_metrics['loss']
-            logging.info(
+            val_log = (
                 f"Epoch {epoch+1} Val Loss: {avg_val_loss:.6f} "
-                f"(Diff: {val_metrics['diff']:.4f}, KL: {val_metrics['kl']:.4f})"
+                f"(Diff: {val_metrics['diff']:.4f}, KL: {val_metrics['kl']:.4f}"
             )
+            if learn_sigma:
+                val_log += f", VB: {val_metrics['vb']:.4f}"
+            val_log += ")"
+            logging.info(val_log)
             print(f"Epoch {epoch+1} Val Loss: {avg_val_loss:.6f}")
 
             if ema_enable:
@@ -439,7 +503,8 @@ def train(args):
 
         # Checkpointing
         if (epoch + 1) % save_interval == 0:
-            checkpoint_path = os.path.join(log_dir, f"denoiser_checkpoint_epoch_{epoch+1}.pth")
+            ckpt_suffix = "_ddim" if learn_sigma else ""
+            checkpoint_path = os.path.join(log_dir, f"denoiser_checkpoint_epoch_{epoch+1}{ckpt_suffix}.pth")
             state_dict = {
                 'epoch': epoch + 1,
                 'denoiser_state_dict': denoiser.state_dict(),
@@ -452,6 +517,7 @@ def train(args):
                 'vae_ckpt_path': vae_ckpt_path if 'vae_ckpt_path' in locals() else '',
                 'img_enc_ckpt_path': img_enc_ckpt_path if 'img_enc_ckpt_path' in locals() else '',
             }
+            state_dict['learn_sigma'] = learn_sigma
             if ema_enable:
                 state_dict['ema_denoiser_params'] = [p.data.cpu() for p in ema_denoiser_params]
             torch.save(state_dict, checkpoint_path)
@@ -476,9 +542,11 @@ def train(args):
                     'vae_ckpt_path': vae_ckpt_path if 'vae_ckpt_path' in locals() else '',
                     'img_enc_ckpt_path': img_enc_ckpt_path if 'img_enc_ckpt_path' in locals() else '',
                 }
+                state_dict['learn_sigma'] = learn_sigma
                 if ema_enable:
                     state_dict['ema_denoiser_params'] = [p.data.cpu() for p in ema_denoiser_params]
-                torch.save(state_dict, os.path.join(log_dir, "best_denoiser.pth"))
+                best_ckpt_name = f"best_denoiser{'_ddim' if learn_sigma else ''}.pth"
+                torch.save(state_dict, os.path.join(log_dir, best_ckpt_name))
                 logging.info(f"New best Denoiser saved with {monitor_metric}: {best_metric:.6f}")
             else:
                 patience_counter += 1

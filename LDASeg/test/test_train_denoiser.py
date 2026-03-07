@@ -36,7 +36,7 @@ def create_dummy_data():
         io.imsave(os.path.join(sample_dir, fname), data, check_contrast=False)
     print(f"Created dummy data in {TEMP_DATA_DIR}")
 
-def create_test_config():
+def create_test_config(learn_sigma):
     # Read template config
     config = configparser.ConfigParser()
     train_config_path = os.path.join(PARENT_DIR, 'config', 'train_denoiser_config.ini')
@@ -64,7 +64,24 @@ def create_test_config():
     
     with open(CONFIG_FILE, 'w') as f:
         config.write(f)
-    print(f"Created test config {CONFIG_FILE}")
+    print(f"Created test config {CONFIG_FILE} for LearnSigma={learn_sigma}")
+
+def override_denoiser_config_learnsigma(learn_sigma):
+    """Write a temporary denoiser config that toggles LearnSigma."""
+    denoiser_cfg_path = os.path.join(PARENT_DIR, 'config', 'denoiser_config.ini')
+    cfg = configparser.ConfigParser()
+    cfg.read(denoiser_cfg_path)
+    if 'Denoiser' not in cfg:
+        cfg['Denoiser'] = {}
+    cfg['Denoiser']['LearnSigma'] = str(learn_sigma)
+    
+    # We write it out to a temporary path, then point train_denoiser.py to it implicitly,
+    # but since train_denoiser hardcodes loading from config/denoiser_config.ini via its own
+    # inner mechanism (it loads standard paths), we temporarily overwrite the actual 
+    # denoiser_config.ini to inject the test value, then restore it.
+    
+    with open(denoiser_cfg_path, 'w') as f:
+        cfg.write(f)
 
 def run_training():
     print("Running Denoiser training script...")
@@ -79,20 +96,21 @@ def run_training():
         print(e.output.decode('utf-8'))
         raise e
 
-def verify_output():
+def verify_output(learn_sigma):
     if not os.path.exists(TEMP_LOG_DIR):
         raise FileNotFoundError(f"Log dir {TEMP_LOG_DIR} not found")
     
     logs = os.listdir(TEMP_LOG_DIR)
     print(f"Testing logs found: {logs}")
     
-    has_checkpoint = any(f.startswith('denoiser_checkpoint') for f in logs)
+    expected_ckpt = 'denoiser_checkpoint_epoch_1_ddim.pth' if learn_sigma else 'denoiser_checkpoint_epoch_1.pth'
+    has_checkpoint = expected_ckpt in logs
     has_log = 'train_denoiser.log' in logs
     
     if has_checkpoint and has_log:
-        print("Verification SUCCESS: Denoiser Checkpoints and logs created.")
+        print(f"Verification SUCCESS: Denoiser Checkpoints ({expected_ckpt}) and logs created.")
     else:
-        raise AssertionError("Verification FAILED: Missing Denoiser checkpoints or logs.")
+        raise AssertionError(f"Verification FAILED: Missing {expected_ckpt} or logs.")
 
 def cleanup():
     if os.path.exists(TEMP_DATA_DIR): shutil.rmtree(TEMP_DATA_DIR)
@@ -102,13 +120,29 @@ def cleanup():
 
 def test_denoiser_training_pipeline():
     """Entry point for pytest."""
+    denoiser_cfg_path = os.path.join(PARENT_DIR, 'config', 'denoiser_config.ini')
+    # Backup original config so we don't clobber it
+    orig_cfg = configparser.ConfigParser()
+    orig_cfg.read(denoiser_cfg_path)
+
     try:
         cleanup()
         create_dummy_data()
-        create_test_config()
-        run_training()
-        verify_output()
+        
+        for learn_sigma in [False, True]:
+            print(f"\n--- Testing Training Pipeline with LearnSigma={learn_sigma} ---")
+            create_test_config(learn_sigma)
+            override_denoiser_config_learnsigma(learn_sigma)
+            run_training()
+            verify_output(learn_sigma)
+            
+            # intermediate cleanup of logs for the next iteration
+            if os.path.exists(TEMP_LOG_DIR): shutil.rmtree(TEMP_LOG_DIR)
+            
     finally:
+        # Restore original denoiser config
+        with open(denoiser_cfg_path, 'w') as f:
+            orig_cfg.write(f)
         cleanup()
 
 if __name__ == "__main__":

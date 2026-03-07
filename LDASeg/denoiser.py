@@ -130,7 +130,7 @@ class AxisAlignedConvGaussian(nn.Module):
     no_convs_per_block : int
         Conv layers per block.
     latent_dim : int
-        Dimensionality of μ and log σ.
+        Dimensionality of mu and log sigma.
     posterior : bool
         If ``True`` the encoder expects ``(image, segm)`` concatenated along
         the channel axis and adds +1 to its input channels.
@@ -239,14 +239,19 @@ def build_denoiser_from_config(config_path: str = "config/denoiser_config.ini"):
     cfg.read(config_path)
 
     # ---- Denoiser -------------------------------------------------------- #
+    latent_channels = _int(cfg, "Denoiser", "LatentChannels")
+    learn_sigma = _bool(cfg, "Denoiser", "LearnSigma") if cfg.has_option("Denoiser", "LearnSigma") else False
+    out_channels = latent_channels * 2 if learn_sigma else latent_channels
+
     denoiser = DenoiserModel(
-        latent_channels=_int(cfg, "Denoiser", "LatentChannels"),
+        latent_channels=latent_channels,
         cond_channels=_int(cfg, "Denoiser", "CondChannels"),
         first_conv_channels=_int(cfg, "Denoiser", "FirstConvChannels"),
         widths=_int_list(cfg, "Denoiser", "Widths"),
         has_attention=_bool_list(cfg, "Denoiser", "HasAttention"),
         num_res_blocks=_int(cfg, "Denoiser", "NumResBlocks"),
         norm_groups=_int(cfg, "Denoiser", "NormGroups"),
+        out_channels=out_channels,
         interpolation=_str(cfg, "Denoiser", "Interpolation"),
         activation=_str(cfg, "Denoiser", "Activation"),
         time_mlp_depth=cfg.getint("Denoiser", "TimeMlpDepth", fallback=2),
