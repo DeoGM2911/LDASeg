@@ -16,7 +16,7 @@ import sys
 import time
 
 from dataloader import LIDCDataset
-from LDSeg_mod import build_ldseg_from_config
+from LDASeg import LDASeg
 from sampling import compute_metrics_for_dataloader
 from script_util import create_gaussian_diffusion
 
@@ -39,36 +39,57 @@ def main():
     device = torch.device(device_name)
     print(f"Using device: {device}")
     
-    # 2. Build Model
-    model_config_path = eval_cfg.get('Model', 'ModelConfigPath')
-    print(f"Building model from {model_config_path}...")
+    # 2. Setup Checkpoints & Configs
+    denoiser_ckpt_path = eval_cfg.get('Model', 'CheckpointPath')
+    vae_ckpt_path = eval_cfg.get('Model', 'VAECheckpointPath', fallback='').strip()
+    img_enc_ckpt_path = eval_cfg.get('Model', 'ImageEncoderCheckpointPath', fallback='').strip()
+
+    vae_cfg_path = eval_cfg.get('Model', 'VAEConfigPath')
+    img_enc_cfg_path = eval_cfg.get('Model', 'ImageEncoderConfigPath')
+    den_cfg_path = eval_cfg.get('Model', 'DenoiserConfigPath')
+    
+    # Try to load denoiser checkpoint to check for embedded paths
+    denoiser_ckpt = None
+    if os.path.exists(denoiser_ckpt_path):
+        print(f"Loading denoiser checkpoint from {denoiser_ckpt_path}...")
+        denoiser_ckpt = torch.load(denoiser_ckpt_path, map_location=device, weights_only=True)
+        if not vae_ckpt_path and 'vae_ckpt_path' in denoiser_ckpt and denoiser_ckpt['vae_ckpt_path']:
+            vae_ckpt_path = denoiser_ckpt['vae_ckpt_path']
+        if not img_enc_ckpt_path and 'img_enc_ckpt_path' in denoiser_ckpt and denoiser_ckpt['img_enc_ckpt_path']:
+            img_enc_ckpt_path = denoiser_ckpt['img_enc_ckpt_path']
+    else:
+        print(f"Warning: Denoiser checkpoint not found at {denoiser_ckpt_path}. Evaluating untrained model.")
+        
+    # 3. Build Model
+    print("Building LDASeg model from component configurations...")
     try:
-        model = build_ldseg_from_config(model_config_path)
+        model = LDASeg.from_configs(
+            vae_config=vae_cfg_path,
+            img_enc_config=img_enc_cfg_path,
+            denoiser_config=den_cfg_path,
+            vae_checkpoint=vae_ckpt_path if vae_ckpt_path else None,
+            img_enc_checkpoint=img_enc_ckpt_path if img_enc_ckpt_path else None,
+        )
     except Exception as e:
         print(f"Error building model: {e}")
         return
 
-    # 3. Load Checkpoint
-    checkpoint_path = eval_cfg.get('Model', 'CheckpointPath')
-    if os.path.exists(checkpoint_path):
-        print(f"Loading checkpoint from {checkpoint_path}...")
-        checkpoint = torch.load(checkpoint_path, map_location=device)
-        # Handle cases where checkpoint might be nested (e.g. {'model_state_dict': ...})
-        if 'model_state_dict' in checkpoint:
-            model.load_state_dict(checkpoint['model_state_dict'])
-        else:
-            model.load_state_dict(checkpoint)
-    else:
-        print(f"Warning: Checkpoint not found at {checkpoint_path}. Evaluating untrained model.")
+    # Load Denoiser + Prior + Posterior explicit weights
+    if denoiser_ckpt is not None:
+        if 'denoiser_state_dict' in denoiser_ckpt:
+            model.denoiser.load_state_dict(denoiser_ckpt['denoiser_state_dict'])
+        if 'prior_state_dict' in denoiser_ckpt:
+            model.prior.load_state_dict(denoiser_ckpt['prior_state_dict'])
+        if 'posterior_state_dict' in denoiser_ckpt:
+            model.posterior.load_state_dict(denoiser_ckpt['posterior_state_dict'])
         
     model = model.to(device)
     model.eval()
     
     # 4. Setup Diffusion
-    # Need to get timesteps from model config if possible
-    model_cfg = load_config(model_config_path)
-    diffusion_steps = model_cfg.getint('NoiseScheduler', 'Timesteps', fallback=1000)
-    noise_schedule = model_cfg.get('NoiseScheduler', 'Scheduler', fallback='linear')
+    denoiser_cfg = load_config(den_cfg_path)
+    diffusion_steps = denoiser_cfg.getint('NoiseScheduler', 'Timesteps', fallback=1000)
+    noise_schedule = denoiser_cfg.get('NoiseScheduler', 'Scheduler', fallback='linear')
     
     print(f"Creating diffusion process (Steps: {diffusion_steps}, Schedule: {noise_schedule})...")
     diffusion = create_gaussian_diffusion(steps=diffusion_steps, noise_schedule=noise_schedule)
@@ -108,7 +129,10 @@ def main():
         print(f"Time taken: {end_time - start_time:.2f} seconds")
     
     # Optional: Save results to a file
-    results_path = os.path.join(os.path.dirname(checkpoint_path), 'eval_results_ddim.txt') if os.path.dirname(checkpoint_path) else 'eval_results_ddim.txt'
+    output_dir = eval_cfg.get('Evaluation', 'OutputDir', fallback=os.path.dirname(denoiser_ckpt_path) or '.')
+    os.makedirs(output_dir, exist_ok=True)
+    results_filename = f'eval_results_{sampler.lower()}.txt'
+    results_path = os.path.join(output_dir, results_filename)
     with open(results_path, 'w') as f:
         f.write("Evaluation Results:\n")
         for name, value in metrics.items():
