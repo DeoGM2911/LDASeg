@@ -55,47 +55,66 @@ class TestLDASeg(unittest.TestCase):
 
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
         
-        # Create temp denoiser configs for LearnSigma=True/False
+        # Create temp configs for LearnSigma=True/False and LatentChannels=1/4
         import configparser
         import tempfile
-        self.temp_denoiser_configs = {}
+        self.temp_configs = {}  # {(learn_sigma, latent_channels): (denoiser_path, vae_path)}
         for ls_val in [True, False]:
-            cfg = configparser.ConfigParser()
-            cfg.read(self.orig_denoiser_config)
-            cfg.set("Denoiser", "LearnSigma", str(ls_val))
-            fd, path = tempfile.mkstemp(suffix=".ini")
-            with os.fdopen(fd, 'w') as f:
-                cfg.write(f)
-            self.temp_denoiser_configs[ls_val] = path
+            for lc_val in [1, 4]:
+                # Denoiser config
+                d_cfg = configparser.ConfigParser()
+                d_cfg.read(self.orig_denoiser_config)
+                d_cfg.set("Denoiser", "LearnSigma", str(ls_val))
+                d_cfg.set("Denoiser", "LatentChannels", str(lc_val))
+                
+                # Dynamic channels for Prior/Posterior depending on VAE latent + Image Embedding (which is 16 here)
+                d_cfg.set("Distribution", "InputChannels", str(16))
+                
+                fd, d_path = tempfile.mkstemp(suffix=".ini")
+                with os.fdopen(fd, 'w') as f:
+                    d_cfg.write(f)
+                    
+                # VAE config
+                v_cfg = configparser.ConfigParser()
+                v_cfg.read(self.vae_config)
+                v_cfg.set("Latent", "LatentChannels", str(lc_val))
+                fv, v_path = tempfile.mkstemp(suffix=".ini")
+                with os.fdopen(fv, 'w') as f:
+                    v_cfg.write(f)
+                    
+                self.temp_configs[(ls_val, lc_val)] = (d_path, v_path)
 
     def tearDown(self):
-        for path in self.temp_denoiser_configs.values():
-            if os.path.exists(path):
-                os.remove(path)
+        for d_path, v_path in self.temp_configs.values():
+            if os.path.exists(d_path):
+                os.remove(d_path)
+            if os.path.exists(v_path):
+                os.remove(v_path)
 
 
 
     def test_build_from_split_configs(self):
         """LDASeg.from_configs builds from 3 separate config files."""
-        for learn_sigma, cfg_path in self.temp_denoiser_configs.items():
-            with self.subTest(learn_sigma=learn_sigma):
+        for (learn_sigma, latent_channels), (d_cfg_path, v_cfg_path) in self.temp_configs.items():
+            with self.subTest(learn_sigma=learn_sigma, latent_channels=latent_channels):
                 model = LDASeg.from_configs(
-                    vae_config=self.vae_config,
+                    vae_config=v_cfg_path,
                     img_enc_config=self.img_enc_config,
-                    denoiser_config=cfg_path,
+                    denoiser_config=d_cfg_path,
                 )
                 self.assertIsInstance(model, LDASeg)
                 self.assertIsNotNone(model.latent_size)
-                print(f"Built from split configs. latent_size={model.latent_size} (LearnSigma={learn_sigma})")
+                self.assertEqual(model.latent_channels, latent_channels)
+                print(f"Built from split configs. latent_size={model.latent_size} (LearnSigma={learn_sigma}, LatentChannels={latent_channels})")
 
     def test_forward_pass(self):
         """Full forward pass produces all expected output keys and shapes."""
-        for learn_sigma, cfg_path in self.temp_denoiser_configs.items():
-            with self.subTest(learn_sigma=learn_sigma):
+        for (learn_sigma, latent_channels), (d_cfg_path, v_cfg_path) in self.temp_configs.items():
+            with self.subTest(learn_sigma=learn_sigma, latent_channels=latent_channels):
                 model = LDASeg.from_configs(
-                    vae_config=self.vae_config,
+                    vae_config=v_cfg_path,
                     img_enc_config=self.img_enc_config,
-                    denoiser_config=cfg_path,
+                    denoiser_config=d_cfg_path,
                 ).to(self.device)
                 model.eval()
         
@@ -115,8 +134,8 @@ class TestLDASeg(unittest.TestCase):
                     self.assertIn(key, output, f"Missing output key: {key}")
         
                 out_c = model.image_encoder.final_conv.out_channels
-                self.assertEqual(output['encoded'].shape, (B, 1, 16, 16))
-                self.assertEqual(output['noisy_encoded'].shape, (B, 1, 16, 16))
+                self.assertEqual(output['encoded'].shape, (B, latent_channels, 16, 16))
+                self.assertEqual(output['noisy_encoded'].shape, (B, latent_channels, 16, 16))
                 self.assertEqual(output['decoded'].shape, (B, 2, 128, 128))
                 self.assertEqual(output['img_embedding'].shape, (B, out_c, 16, 16))
                 
@@ -124,16 +143,16 @@ class TestLDASeg(unittest.TestCase):
                 self.assertEqual(output['denoiser_out'].shape, (B, expected_C, 16, 16))
                 self.assertEqual(output['kl_div'].shape, (B,))
                 self.assertEqual(output['vae_kl_div'].shape, (B,))
-                print(f"Forward pass shapes all correct (LearnSigma={learn_sigma})")
+                print(f"Forward pass shapes all correct (LearnSigma={learn_sigma}, LatentChannels={latent_channels})")
 
     def test_forward_with_diffusion_noise(self):
         """Forward pass with explicit diffusion-scheduled noise."""
-        for learn_sigma, cfg_path in self.temp_denoiser_configs.items():
-            with self.subTest(learn_sigma=learn_sigma):
+        for (learn_sigma, latent_channels), (d_cfg_path, v_cfg_path) in self.temp_configs.items():
+            with self.subTest(learn_sigma=learn_sigma, latent_channels=latent_channels):
                 model = LDASeg.from_configs(
-                    vae_config=self.vae_config,
+                    vae_config=v_cfg_path,
                     img_enc_config=self.img_enc_config,
-                    denoiser_config=cfg_path,
+                    denoiser_config=d_cfg_path,
                 ).to(self.device)
                 diffusion = create_gaussian_diffusion(steps=100, noise_schedule='linear')
                 model.eval()
@@ -151,16 +170,16 @@ class TestLDASeg(unittest.TestCase):
         
                 expected_C = (model.denoiser.latent_channels * 2) if learn_sigma else model.denoiser.latent_channels
                 self.assertEqual(output['denoiser_out'].shape, (B, expected_C, 16, 16))
-                print(f"Forward with diffusion noise PASSED (LearnSigma={learn_sigma})")
+                print(f"Forward with diffusion noise PASSED (LearnSigma={learn_sigma}, LatentChannels={latent_channels})")
 
     def test_training_step(self):
         """One training step: forward → loss → backward → optimizer.step()."""
-        for learn_sigma, cfg_path in self.temp_denoiser_configs.items():
-            with self.subTest(learn_sigma=learn_sigma):
+        for (learn_sigma, latent_channels), (d_cfg_path, v_cfg_path) in self.temp_configs.items():
+            with self.subTest(learn_sigma=learn_sigma, latent_channels=latent_channels):
                 model = LDASeg.from_configs(
-                    vae_config=self.vae_config,
+                    vae_config=v_cfg_path,
                     img_enc_config=self.img_enc_config,
-                    denoiser_config=cfg_path,
+                    denoiser_config=d_cfg_path,
                 ).to(self.device)
                 diffusion = create_gaussian_diffusion(steps=100, noise_schedule='linear')
         
@@ -184,13 +203,13 @@ class TestLDASeg(unittest.TestCase):
         
                     output = model(images, masks, t, noisy_encoded=noisy_encoded)
         
-                    eps = output['denoiser_out'][:, :1, :, :] if learn_sigma else output['denoiser_out']
+                    eps = output['denoiser_out'][:, :latent_channels, :, :] if learn_sigma else output['denoiser_out']
                     loss = (criterion_mse(eps, noise)
                             + output['kl_div'].mean()
                             + output['vae_kl_div'].mean())
                     loss.backward()
                     optimizer.step()
-                    print(f"Training step loss: {loss.item():.4f} (LearnSigma={learn_sigma})")
+                    print(f"Training step loss: {loss.item():.4f} (LearnSigma={learn_sigma}, LatentChannels={latent_channels})")
                     break  # Only 1 step
 
 
@@ -202,12 +221,12 @@ class TestLDASeg(unittest.TestCase):
         except ImportError:
             self.skipTest("sampling module not available")
 
-        for learn_sigma, cfg_path in self.temp_denoiser_configs.items():
-            with self.subTest(learn_sigma=learn_sigma):
+        for (learn_sigma, latent_channels), (d_cfg_path, v_cfg_path) in self.temp_configs.items():
+            with self.subTest(learn_sigma=learn_sigma, latent_channels=latent_channels):
                 model = LDASeg.from_configs(
-                    vae_config=self.vae_config,
+                    vae_config=v_cfg_path,
                     img_enc_config=self.img_enc_config,
-                    denoiser_config=cfg_path,
+                    denoiser_config=d_cfg_path,
                 ).to(self.device)
                 diffusion = create_gaussian_diffusion(
                     steps=100, noise_schedule='linear', learn_sigma=learn_sigma
@@ -223,7 +242,7 @@ class TestLDASeg(unittest.TestCase):
         
                 for key in ['GED', 'MaxDice', 'CI', 'Sensitivity', 'Agreement']:
                     self.assertIn(key, metrics, f"Missing metric: {key}")
-                print(f"Metrics (LearnSigma={learn_sigma}): {metrics}")
+                print(f"Metrics (LearnSigma={learn_sigma}, LatentChannels={latent_channels}): {metrics}")
 
 
 if __name__ == '__main__':

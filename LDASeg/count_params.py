@@ -149,7 +149,7 @@ if img_enc_ae.has_decoder:
 
 # 5. Denoiser shapes (U-Net)
 den = model.denoiser
-noisy_latent = torch.randn(B, 1, 16, 16)
+noisy_latent = torch.randn(B, z_label.shape[1], 16, 16)
 t = torch.tensor([0])
 den_shapes = [("Input noisy latent", noisy_latent.shape),
               ("Conditioning embedding", img_embedding.shape)]
@@ -198,8 +198,8 @@ with torch.no_grad():
 # 6. Prior / Posterior shapes
 prior = model.prior
 posterior = model.posterior
-noisy_latent_for_dist = torch.randn(B, 1, 16, 16)  # noisy encoded latent
-denoiser_eps = torch.randn(B, 1, 16, 16)            # predicted noise
+noisy_latent_for_dist = torch.randn(B, z_label.shape[1], 16, 16)  # noisy encoded latent
+denoiser_eps = torch.randn(B, z_label.shape[1], 16, 16)            # predicted noise
 with torch.no_grad():
     prior_dist = prior(img_embedding, noisy_latent_for_dist)
     posterior_dist = posterior(img_embedding, denoiser_eps)

@@ -83,14 +83,13 @@ class DistEncoder(nn.Module):
         num_filters: Sequence[int],
         no_convs_per_block: int,
         padding: bool = True,
-        posterior: bool = False,
+        posterior_channels: int = 0,
     ):
         super().__init__()
         self.input_channels = input_channels
         self.num_filters = list(num_filters)
 
-        if posterior:
-            self.input_channels += 1
+        self.input_channels += posterior_channels
 
         layers = []
         for i, out_dim in enumerate(self.num_filters):
@@ -142,20 +141,20 @@ class AxisAlignedConvGaussian(nn.Module):
         num_filters: Sequence[int],
         no_convs_per_block: int,
         latent_dim: int,
-        posterior: bool = False,
+        posterior_channels: int = 0,
     ):
         super().__init__()
         self.input_channels = input_channels
         self.num_filters = list(num_filters)
         self.no_convs_per_block = no_convs_per_block
         self.latent_dim = latent_dim
-        self.posterior = posterior
+        self.posterior_channels = posterior_channels
 
         self.encoder = DistEncoder(
             self.input_channels,
             self.num_filters,
             self.no_convs_per_block,
-            posterior=self.posterior,
+            posterior_channels=self.posterior_channels,
         )
         self.conv_layer = nn.Conv2d(num_filters[-1], 2 * self.latent_dim, (1, 1), stride=1)
 
@@ -266,14 +265,14 @@ def build_denoiser_from_config(config_path: str = "config/denoiser_config.ini"):
     dist_latent = _int(cfg, "Distribution", "LatentDim")
 
     # NOTE: Both prior and posterior always receive two concatenated inputs
-    # (img_embedding + something), so both need posterior=True to account
-    # for the extra channel from concatenation.
+    # (img_embedding + something), so both need posterior_channels=latent_channels to account
+    # for the extra channels from concatenation.
     prior = AxisAlignedConvGaussian(
         input_channels=dist_in_ch,
         num_filters=dist_filters,
         no_convs_per_block=dist_convs,
         latent_dim=dist_latent,
-        posterior=True,
+        posterior_channels=latent_channels,
     )
 
     posterior = AxisAlignedConvGaussian(
@@ -281,7 +280,7 @@ def build_denoiser_from_config(config_path: str = "config/denoiser_config.ini"):
         num_filters=dist_filters,
         no_convs_per_block=dist_convs,
         latent_dim=dist_latent,
-        posterior=True,
+        posterior_channels=latent_channels,
     )
 
     return denoiser, prior, posterior

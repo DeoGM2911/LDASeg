@@ -40,6 +40,9 @@ def sample_segmentation(model, diffusion, image, num_samples=1, device='cuda', u
     else:
         H_lat, W_lat = H // 8, W // 8  # default fallback
     
+    # Determine latent channels
+    latent_channels = getattr(model, 'latent_channels', 1)
+
     with torch.no_grad():
         # 1. Encode Image to get conditioning embedding
         # Result: (B, LatentChannels, H_lat, W_lat)
@@ -78,44 +81,58 @@ def sample_segmentation(model, diffusion, image, num_samples=1, device='cuda', u
             img_embedding = img_embedding.repeat(num_samples, 1, 1, 1)
             B = num_samples
         
-        shape = (B, 1, H_lat, W_lat) # Latent shape (1 channel)
-        model_kwargs = {'context': img_embedding}
+        shape = (B, latent_channels, H_lat, W_lat) # Latent shape (latent_channels)
         
-        # Sampling loop
-        if use_ddim:
-            sample_iter = diffusion.ddim_sample_loop_progressive(
-                model_fn,
-                shape,
-                time=diffusion.num_timesteps, # Pass correct steps
-                clip_denoised=False,
-                model_kwargs=model_kwargs,
-                device=device,
-                progress=False
-            )
-        else:
-            sample_iter = diffusion.p_sample_loop_progressive(
-                model_fn,
-                shape,
-                time=diffusion.num_timesteps, # Pass correct steps
-                clip_denoised=False,
-                model_kwargs=model_kwargs,
-                device=device,
-                progress=False
-            )
+        # --- Custom reverse diffusion loop ---
+        # We avoid using diffusion.p_sample_loop_progressive because it
+        # contains legacy channel-slicing logic (org_MRI concatenation,
+        # C=1 hardcoding) that breaks when latent_channels > 1.
+        x_t = torch.randn(*shape, device=device)
+        
+        timesteps = list(range(diffusion.num_timesteps))[::-1]
+        for i in timesteps:
+            t = torch.tensor([i] * B, device=device).long()
+            model_out = model_fn(x_t, diffusion._scale_timesteps(t), context=img_embedding)
             
-        # Run sampling (reverse diffusion) manually
-        final = None
-        for sample in sample_iter:
-            final = sample
-        final_latent = final['sample']
+            # Extract eps prediction (handle learn_sigma)
+            if model_out.shape[1] == 2 * latent_channels:
+                eps_pred, model_var_values = torch.split(model_out, latent_channels, dim=1)
+            else:
+                eps_pred = model_out
+            
+            # Predict x_0 from eps
+            alpha_cumprod_t = _extract(diffusion.alphas_cumprod, t, x_t.shape)
+            sqrt_recip = _extract(diffusion.sqrt_recip_alphas_cumprod, t, x_t.shape)
+            sqrt_recipm1 = _extract(diffusion.sqrt_recipm1_alphas_cumprod, t, x_t.shape)
+            pred_x0 = sqrt_recip * x_t - sqrt_recipm1 * eps_pred
+            
+            # Compute posterior mean and variance
+            post_mean_coef1 = _extract(diffusion.posterior_mean_coef1, t, x_t.shape)
+            post_mean_coef2 = _extract(diffusion.posterior_mean_coef2, t, x_t.shape)
+            model_mean = post_mean_coef1 * pred_x0 + post_mean_coef2 * x_t
+            
+            post_log_var = _extract(diffusion.posterior_log_variance_clipped, t, x_t.shape)
+            
+            noise = torch.randn_like(x_t) if i > 0 else torch.zeros_like(x_t)
+            x_t = model_mean + noise * torch.exp(0.5 * post_log_var)
+        
+        final_latent = x_t
         
         # 4. Decode latent to segmentation logits
         decoded_logits = model.label_decoder(final_latent) # (B, NumClasses, H, W)
         
-        # 5. Orgmax to get integer mask
+        # 5. Argmax to get integer mask
         pred_mask = torch.argmax(decoded_logits, dim=1, keepdim=True) # (B, 1, H, W)
         
         return pred_mask
+
+
+def _extract(arr, timesteps, broadcast_shape):
+    """Extract values from a 1-D numpy array for a batch of indices."""
+    res = torch.from_numpy(arr).float().to(device=timesteps.device)[timesteps]
+    while len(res.shape) < len(broadcast_shape):
+        res = res[..., None]
+    return res.expand(broadcast_shape)
 
 
 def get_distribution_params(model, image, mask, t, device='cuda'):

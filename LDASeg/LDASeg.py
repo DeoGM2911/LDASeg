@@ -344,6 +344,11 @@ class LDASeg(nn.Module):
         else:
             model.latent_size = None
 
+        if vae_cfg.has_section("Latent") and vae_cfg.has_option("Latent", "LatentChannels"):
+            model.latent_channels = vae_cfg.getint("Latent", "LatentChannels")
+        else:
+            model.latent_channels = 1
+
         return model
 
 

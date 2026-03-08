@@ -434,6 +434,7 @@ class LabelEncoder(nn.Module):
     def __init__(
         self,
         in_channels: int = 1,
+        latent_channels: int = 1,
         elayers: Sequence[int] = (1, 2, 4, 4, 2),
         filter_num: int = 16,
         filter_size: int = 3,
@@ -468,12 +469,12 @@ class LabelEncoder(nn.Module):
             ch_in = ch_out
         self.blocks = nn.Sequential(*blocks)
 
-        # Output 2 channels: one for mu, one for logvar
-        self.proj = nn.Conv2d(ch_in, 2, 1)
+        # Output 2 * latent_channels: half for mu, half for logvar
+        self.proj = nn.Conv2d(ch_in, 2 * latent_channels, 1)
         # LayerNorm over (C, H, W) — we use a wrapper since spatial dims are dynamic
         # Note: the norm will be applied to mu and logvar combined, or we can just drop it.
-        # Let's keep the norm but apply it to the 2 channels.
-        self.norm = _ChannelLayerNorm(2)
+        # Let's keep the norm but apply it to the channels.
+        self.norm = _ChannelLayerNorm(2 * latent_channels)
 
     def forward(self, x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """

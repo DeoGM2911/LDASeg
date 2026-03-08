@@ -108,9 +108,16 @@ def build_label_vae_from_config(config_path: str = "config/vae_config.ini"):
     cfg = configparser.ConfigParser()
     cfg.read(config_path)
 
+    # Handle LatentChannels, fallback to 1 if missing for backwards compatibility
+    if cfg.has_option("Latent", "LatentChannels"):
+        latent_channels = _int(cfg, "Latent", "LatentChannels")
+    else:
+        latent_channels = 1
+
     # ---- Label Encoder --------------------------------------------------- #
     label_encoder = LabelEncoder(
         in_channels=_int(cfg, "LabelEncoder", "InChannels"),
+        latent_channels=latent_channels,
         elayers=_int_list(cfg, "LabelEncoder", "EncoderLayers"),
         filter_num=_int(cfg, "LabelEncoder", "FilterNum"),
         filter_size=_int(cfg, "LabelEncoder", "FilterSize"),
@@ -122,7 +129,7 @@ def build_label_vae_from_config(config_path: str = "config/vae_config.ini"):
 
     # ---- Label Decoder --------------------------------------------------- #
     label_decoder = LabelDecoder(
-        in_channels=_int(cfg, "LabelDecoder", "InChannels"),
+        in_channels=latent_channels,
         dlayers=_int_list(cfg, "LabelDecoder", "DecoderLayers"),
         filter_num=_int(cfg, "LabelDecoder", "FilterNum"),
         filter_size=_int(cfg, "LabelDecoder", "FilterSize"),
