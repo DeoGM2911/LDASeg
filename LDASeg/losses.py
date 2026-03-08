@@ -75,3 +75,108 @@ def discretized_gaussian_log_likelihood(x, *, means, log_scales):
     )
     assert log_probs.shape == x.shape
     return log_probs
+
+
+# ========================================================================== #
+#  SSIM + L1 combined reconstruction loss                                     #
+# ========================================================================== #
+
+def _gaussian_window(window_size: int, sigma: float = 1.5) -> th.Tensor:
+    """Create a 1D Gaussian kernel, then form a 2D window via outer product."""
+    coords = th.arange(window_size, dtype=th.float32) - window_size // 2
+    g = th.exp(-(coords ** 2) / (2 * sigma ** 2))
+    g = g / g.sum()
+    return g.unsqueeze(1) @ g.unsqueeze(0)  # (window_size, window_size)
+
+
+def _ssim(
+    x: th.Tensor,
+    y: th.Tensor,
+    window: th.Tensor,
+    window_size: int,
+    num_channels: int,
+) -> th.Tensor:
+    """Compute mean SSIM between x and y.
+
+    Args:
+        x, y: (B, C, H, W) tensors in the same value range.
+        window: (1, 1, ws, ws) Gaussian kernel.
+        window_size: spatial size of the window.
+        num_channels: number of channels C.
+
+    Returns:
+        Scalar mean SSIM value.
+    """
+    C1 = 0.01 ** 2
+    C2 = 0.03 ** 2
+
+    # Expand window to all channels: (C, 1, ws, ws)
+    win = window.expand(num_channels, -1, -1, -1)
+    pad = window_size // 2
+
+    mu_x = th.nn.functional.conv2d(x, win, padding=pad, groups=num_channels)
+    mu_y = th.nn.functional.conv2d(y, win, padding=pad, groups=num_channels)
+
+    mu_x_sq = mu_x.pow(2)
+    mu_y_sq = mu_y.pow(2)
+    mu_xy = mu_x * mu_y
+
+    sigma_x_sq = th.nn.functional.conv2d(x * x, win, padding=pad, groups=num_channels) - mu_x_sq
+    sigma_y_sq = th.nn.functional.conv2d(y * y, win, padding=pad, groups=num_channels) - mu_y_sq
+    sigma_xy = th.nn.functional.conv2d(x * y, win, padding=pad, groups=num_channels) - mu_xy
+
+    ssim_map = ((2 * mu_xy + C1) * (2 * sigma_xy + C2)) / \
+               ((mu_x_sq + mu_y_sq + C1) * (sigma_x_sq + sigma_y_sq + C2))
+
+    return ssim_map.mean()
+
+
+class CombinedL1SSIMLoss(th.nn.Module):
+    """Combined L1 + SSIM reconstruction loss.
+
+    L = lambda_l1 * L1(pred, target) + lambda_ssim * (1 - SSIM(pred, target))
+
+    Parameters
+    ----------
+    lambda_l1 : float
+        Weight for L1 (mean absolute error) term.
+    lambda_ssim : float
+        Weight for SSIM term (applied as ``1 - SSIM``).
+    window_size : int
+        Spatial size of the Gaussian SSIM window (must be odd).
+    num_channels : int
+        Number of image channels for the SSIM computation.
+    """
+
+    def __init__(
+        self,
+        lambda_l1: float = 1.0,
+        lambda_ssim: float = 0.1,
+        window_size: int = 11,
+        num_channels: int = 4,
+    ):
+        super().__init__()
+        self.lambda_l1 = lambda_l1
+        self.lambda_ssim = lambda_ssim
+        self.window_size = window_size
+        self.num_channels = num_channels
+
+        # Pre-compute Gaussian window (registered as buffer so it moves with .to())
+        window = _gaussian_window(window_size)
+        # Shape: (1, 1, window_size, window_size)
+        self.register_buffer("window", window.unsqueeze(0).unsqueeze(0))
+
+    def forward(self, pred: th.Tensor, target: th.Tensor) -> th.Tensor:
+        """Compute combined loss.
+
+        Args:
+            pred: (B, C, H, W) predicted (reconstructed) image.
+            target: (B, C, H, W) ground-truth image.
+
+        Returns:
+            Scalar loss value.
+        """
+        loss_l1 = th.nn.functional.l1_loss(pred, target)
+        ssim_val = _ssim(pred, target, self.window, self.window_size, self.num_channels)
+        loss_ssim = 1.0 - ssim_val
+        return self.lambda_l1 * loss_l1 + self.lambda_ssim * loss_ssim

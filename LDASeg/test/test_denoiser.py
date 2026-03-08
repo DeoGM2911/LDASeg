@@ -85,18 +85,18 @@ class TestDenoiser(unittest.TestCase):
         
                 B = 2
                 z = torch.randn(B, 1, 16, 16, device=self.device)
-                cond = torch.randn(B, 1, 16, 16, device=self.device)
+                cond = torch.randn(B, denoiser.cond_channels, 16, 16, device=self.device)
                 t = torch.randint(0, 1000, (B,), device=self.device).long()
         
                 with torch.no_grad():
                     out = denoiser(z, cond, t)
         
-                expected_C = 2 if learn_sigma else 1
+                expected_C = (denoiser.latent_channels * 2) if learn_sigma else denoiser.latent_channels
                 self.assertEqual(out.shape, (B, expected_C, 16, 16))
                 print(f"Denoiser output shape: {out.shape} (LearnSigma={learn_sigma})")
 
     def test_image_encoder_forward(self):
-        """ImageEncoder: (B, 4, 128, 128) → (B, 1, 16, 16)."""
+        """ImageEncoder: (B, 4, 128, 128) → encode → (B, 1, 16, 16)."""
         image_encoder = build_image_encoder_from_config(self.img_enc_config)
         image_encoder = image_encoder.to(self.device)
 
@@ -104,10 +104,19 @@ class TestDenoiser(unittest.TestCase):
         image = torch.randn(B, 4, 128, 128, device=self.device)
 
         with torch.no_grad():
-            embedding = image_encoder(image)
+            embedding = image_encoder.encode(image)
 
-        self.assertEqual(embedding.shape, (B, 1, 16, 16))
-        print(f"ImageEncoder output shape: {embedding.shape}")
+        out_c = image_encoder.final_conv.out_channels
+        self.assertEqual(embedding.shape, (B, out_c, 16, 16))
+        print(f"ImageEncoder encode() output shape: {embedding.shape}")
+
+        # If the config includes a decoder, also test the full autoencoder forward
+        if image_encoder.has_decoder:
+            with torch.no_grad():
+                emb, recon = image_encoder(image)
+            self.assertEqual(emb.shape, (B, out_c, 16, 16))
+            self.assertEqual(recon.shape, (B, 4, 128, 128))
+            print(f"ImageEncoder autoencoder: embedding={emb.shape}, reconstruction={recon.shape}")
 
     def test_prior_posterior_forward(self):
         """AxisAlignedConvGaussian returns a distribution with correct shapes."""
@@ -118,7 +127,9 @@ class TestDenoiser(unittest.TestCase):
                 posterior = posterior.to(self.device)
         
                 B = 2
-                img_emb = torch.randn(B, 1, 16, 16, device=self.device)
+                in_c = prior.input_channels
+                img_emb = torch.randn(B, in_c, 16, 16, device=self.device)
+                # noisy_encoded is from the LabelEncoder, which is always 1 channel
                 noisy_encoded = torch.randn(B, 1, 16, 16, device=self.device)
         
                 with torch.no_grad():
@@ -141,8 +152,9 @@ class TestDenoiser(unittest.TestCase):
                 posterior = posterior.to(self.device)
         
                 B = 2
-                x1 = torch.randn(B, 1, 16, 16, device=self.device)
-                x2 = torch.randn(B, 1, 16, 16, device=self.device)
+                in_c = prior.input_channels
+                x1 = torch.randn(B, in_c, 16, 16, device=self.device) # img_emb
+                x2 = torch.randn(B, 1, 16, 16, device=self.device)   # noisy_encoded
         
                 with torch.no_grad():
                     prior_dist = prior(x1, x2)

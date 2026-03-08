@@ -137,7 +137,7 @@ def validate(denoiser, prior, posterior, label_encoder, image_encoder,
             noisy_encoded = diffusion.q_sample(clean_encoded, t, noise=noise)
 
             # Frozen Image Encoder
-            img_embedding = image_encoder(images)
+            img_embedding = image_encoder.encode(images)
 
             # Denoiser forward
             denoiser_out = denoiser(noisy_encoded, img_embedding, t)
@@ -279,16 +279,20 @@ def train(args):
         p.requires_grad = False
     logging.info("VAE loaded and frozen.")
 
-    # --- Image Encoder (frozen) ---
+    # --- Image Encoder (frozen, encoder-only — no decoder needed) ---
     img_enc_config_path = os.path.join(SCRIPT_DIR, 'config', 'image_encoder_config.ini')
-    image_encoder = build_image_encoder_from_config(img_enc_config_path)
+    image_encoder = build_image_encoder_from_config(img_enc_config_path, encoder_only=True)
 
     img_enc_ckpt_path = train_cfg.get('Pretrained', 'ImageEncoderCheckpoint', fallback='').strip()
     if img_enc_ckpt_path:
         img_enc_ckpt_path = resolve_path(img_enc_ckpt_path, config_dir)
         logging.info(f"Loading pre-trained Image Encoder from {img_enc_ckpt_path}")
         img_enc_ckpt = torch.load(img_enc_ckpt_path, map_location='cpu', weights_only=True)
-        image_encoder.load_state_dict(img_enc_ckpt['image_encoder_state_dict'])
+        # Prefer encoder-only state dict (no decoder weights); fall back to full dict
+        if 'encoder_only_state_dict' in img_enc_ckpt:
+            image_encoder.load_state_dict(img_enc_ckpt['encoder_only_state_dict'])
+        else:
+            image_encoder.load_state_dict(img_enc_ckpt['image_encoder_state_dict'], strict=False)
     else:
         logging.warning("No Image Encoder checkpoint specified. Using randomly initialized encoder (not recommended).")
 
@@ -393,7 +397,7 @@ def train(args):
                     noisy_encoded = diffusion.q_sample(clean_encoded, t, noise=noise)
 
                     # Image Encoder: image to conditioning embedding
-                    img_embedding = image_encoder(images)
+                    img_embedding = image_encoder.encode(images)
 
                 # Trainable forward passes
                 denoiser_out = denoiser(noisy_encoded, img_embedding, t)

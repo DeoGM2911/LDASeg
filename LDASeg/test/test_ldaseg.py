@@ -114,12 +114,13 @@ class TestLDASeg(unittest.TestCase):
                 for key in expected_keys:
                     self.assertIn(key, output, f"Missing output key: {key}")
         
+                out_c = model.image_encoder.final_conv.out_channels
                 self.assertEqual(output['encoded'].shape, (B, 1, 16, 16))
                 self.assertEqual(output['noisy_encoded'].shape, (B, 1, 16, 16))
                 self.assertEqual(output['decoded'].shape, (B, 2, 128, 128))
-                self.assertEqual(output['img_embedding'].shape, (B, 1, 16, 16))
+                self.assertEqual(output['img_embedding'].shape, (B, out_c, 16, 16))
                 
-                expected_C = 2 if learn_sigma else 1
+                expected_C = (model.denoiser.latent_channels * 2) if learn_sigma else model.denoiser.latent_channels
                 self.assertEqual(output['denoiser_out'].shape, (B, expected_C, 16, 16))
                 self.assertEqual(output['kl_div'].shape, (B,))
                 self.assertEqual(output['vae_kl_div'].shape, (B,))
@@ -148,7 +149,7 @@ class TestLDASeg(unittest.TestCase):
                     noisy_encoded = diffusion.q_sample(clean_encoded, t, noise=noise)
                     output = model(image, mask, t, noisy_encoded=noisy_encoded)
         
-                expected_C = 2 if learn_sigma else 1
+                expected_C = (model.denoiser.latent_channels * 2) if learn_sigma else model.denoiser.latent_channels
                 self.assertEqual(output['denoiser_out'].shape, (B, expected_C, 16, 16))
                 print(f"Forward with diffusion noise PASSED (LearnSigma={learn_sigma})")
 

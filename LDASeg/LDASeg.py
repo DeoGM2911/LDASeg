@@ -145,7 +145,7 @@ class LDASeg(nn.Module):
             noisy_encoded = encoded + noise
 
         # 3. Encode the image into a conditioning embedding
-        img_embedding = self.image_encoder(image)  # (B, 1, H_lat, W_lat)
+        img_embedding = self.image_encoder.encode(image)  # (B, 1, H_lat, W_lat)
 
         # 4. Denoise: predict noise from *noisy* latent + image embedding
         denoiser_out = self.denoiser(noisy_encoded, img_embedding, timestep)
@@ -229,7 +229,7 @@ class LDASeg(nn.Module):
             blocks_per_stage=_int_list(cfg, "LabelDecoder", "BlocksPerStage") if cfg.has_option("LabelDecoder", "BlocksPerStage") else None,
         )
 
-        # ---- Image Encoder ----------------------------------------------- #
+        # ---- Image Encoder (encoder-only — no decoder needed) ------------ #
         image_encoder = ImageEncoder(
             in_channels=_int(cfg, "ImageEncoder", "InChannels"),
             filter_size=_int(cfg, "ImageEncoder", "FilterSize"),
@@ -302,7 +302,7 @@ class LDASeg(nn.Module):
         """
         # Build components from their individual configs
         label_encoder, label_decoder = build_label_vae_from_config(vae_config)
-        image_encoder = build_image_encoder_from_config(img_enc_config)
+        image_encoder = build_image_encoder_from_config(img_enc_config, encoder_only=True)
         denoiser, prior, posterior = build_denoiser_from_config(denoiser_config)
 
         # Load pre-trained weights if checkpoints are provided
@@ -315,8 +315,11 @@ class LDASeg(nn.Module):
 
         if img_enc_checkpoint is not None:
             ckpt = torch.load(img_enc_checkpoint, map_location="cpu", weights_only=True)
-            if "image_encoder_state_dict" in ckpt:
-                image_encoder.load_state_dict(ckpt["image_encoder_state_dict"])
+            # Prefer encoder-only state dict; fall back to full dict for older checkpoints
+            if "encoder_only_state_dict" in ckpt:
+                image_encoder.load_state_dict(ckpt["encoder_only_state_dict"])
+            elif "image_encoder_state_dict" in ckpt:
+                image_encoder.load_state_dict(ckpt["image_encoder_state_dict"], strict=False)
 
         # Deduce learn_sigma from config
         denoiser_cfg_parser = configparser.ConfigParser()

@@ -287,21 +287,46 @@ def build_denoiser_from_config(config_path: str = "config/denoiser_config.ini"):
     return denoiser, prior, posterior
 
 
-def build_image_encoder_from_config(config_path: str = "config/image_encoder_config.ini"):
+def build_image_encoder_from_config(
+    config_path: str = "config/image_encoder_config.ini",
+    encoder_only: bool = False,
+):
     """Build the ImageEncoder from a config file.
 
     Parameters
     ----------
     config_path : str
-        Path to ``image_encoder_config.ini`` (must contain ``[ImageEncoder]``).
+        Path to ``image_encoder_config.ini`` (must contain ``[ImageEncoder]``,
+        optionally ``[Decoder]`` for autoencoder mode).
+    encoder_only : bool
+        If ``True``, skip the ``[Decoder]`` section and build an encoder-only
+        model (no decoder weights).  Use this for downstream stages
+        (denoiser training, inference) where only ``encode()`` is needed.
 
     Returns
     -------
     ImageEncoder
-        The image encoder network.
+        The image encoder network (with optional decoder for autoencoder training).
     """
     cfg = configparser.ConfigParser()
     cfg.read(config_path)
+
+    # --- Decoder params (optional, skipped when encoder_only=True) --------- #
+    decoder_kwargs = {}
+    if not encoder_only and cfg.has_section("Decoder") and cfg.has_option("Decoder", "BlockMults"):
+        raw = cfg.get("Decoder", "BlockMults").strip()
+        if raw:
+            decoder_kwargs["decoder_block_mults"] = _int_list(cfg, "Decoder", "BlockMults")
+            if cfg.has_option("Decoder", "BlocksPerStage"):
+                decoder_kwargs["decoder_blocks_per_stage"] = _int_list(cfg, "Decoder", "BlocksPerStage")
+            if cfg.has_option("Decoder", "AttentionAfter"):
+                raw_attn = cfg.get("Decoder", "AttentionAfter").strip()
+                if raw_attn:
+                    decoder_kwargs["decoder_attention_after"] = [int(x.strip()) for x in raw_attn.split(",")]
+            if cfg.has_option("Decoder", "NoUpsampleAt"):
+                raw_no_up = cfg.get("Decoder", "NoUpsampleAt").strip()
+                if raw_no_up:
+                    decoder_kwargs["decoder_no_upsample_at"] = [int(x.strip()) for x in raw_no_up.split(",")]
 
     image_encoder = ImageEncoder(
         in_channels=_int(cfg, "ImageEncoder", "InChannels"),
@@ -316,6 +341,8 @@ def build_image_encoder_from_config(config_path: str = "config/image_encoder_con
         blocks_per_stage=_int_list(cfg, "ImageEncoder", "BlocksPerStage") if cfg.has_option("ImageEncoder", "BlocksPerStage") else None,
         no_downsample_at=_int_list(cfg, "ImageEncoder", "NoDownsampleAt") if cfg.has_option("ImageEncoder", "NoDownsampleAt") else None,
         num_heads=cfg.getint("ImageEncoder", "NumHeads", fallback=4),
+        **decoder_kwargs,
     )
 
     return image_encoder
+

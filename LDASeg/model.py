@@ -618,8 +618,23 @@ class LabelDecoder(nn.Module):
 class ImageEncoder(nn.Module):
     """Encode a raw image into a conditioning embedding for the denoiser.
 
-    Architecture: initial Conv → repeated ``ConvBlock`` + ``MultiHeadAttentionBlock``
+    When ``decoder_block_mults`` is provided, a symmetric decoder path is added
+    turning this into a convolutional autoencoder.  During standalone training
+    the combined ``forward()`` returns ``(embedding, reconstruction)`` so that
+    a reconstruction loss (e.g. L1 + SSIM) can be applied.  During downstream
+    use (denoiser training, inference) callers should use ``encode()`` which
+    returns only the bottleneck embedding.
+
+    Encoder architecture
+    --------------------
+    initial Conv → repeated ``ConvBlock`` + ``MultiHeadAttentionBlock``
     stages → 1×1 Conv → MultiHeadAttention → activation → BatchNorm.
+
+    Decoder architecture (optional)
+    --------------------------------
+    1×1 Conv (out_channels → first decoder filter width) → repeated
+    (Upsample + ResConvBlock + [MultiHeadAttention]) stages → 1×1 Conv
+    (→ in_channels).
 
     Parameters
     ----------
@@ -642,6 +657,15 @@ class ImageEncoder(nn.Module):
         Which ConvBlock indices should be followed by a MultiHeadAttention.
         Default ``[2, 3]`` (0-indexed), matching the TF code layout.
     activation : str
+    decoder_block_mults : list[int] or None
+        Filter multipliers for decoder upsample stages.  If ``None`` no
+        decoder is built and ``forward()`` returns just the embedding.
+    decoder_blocks_per_stage : list[int] or None
+        ResConvBlocks per decoder stage.
+    decoder_attention_after : list[int] or None
+        Which decoder stages get attention.
+    decoder_no_upsample_at : list[int] or None
+        Which decoder stages should NOT upsample.
     """
 
     def __init__(
@@ -658,9 +682,15 @@ class ImageEncoder(nn.Module):
         blocks_per_stage: Optional[Sequence[int]] = None,
         no_downsample_at: Optional[Sequence[int]] = None,
         num_heads: int = 4,
+        # --- Decoder (autoencoder) params ---
+        decoder_block_mults: Optional[Sequence[int]] = None,
+        decoder_blocks_per_stage: Optional[Sequence[int]] = None,
+        decoder_attention_after: Optional[Sequence[int]] = None,
+        decoder_no_upsample_at: Optional[Sequence[int]] = None,
     ):
         super().__init__()
         self.act_fn = _get_act(activation)
+        self.has_decoder = decoder_block_mults is not None
         n_stages = len(block_mults)
 
         # Default: 1 block per stage (original behaviour — just the ConvBlock)
@@ -673,6 +703,7 @@ class ImageEncoder(nn.Module):
 
         no_ds_set = set(no_downsample_at or [])
 
+        # ---- Encoder ---------------------------------------------------- #
         # Initial conv
         self.init_conv = nn.Conv2d(in_channels, filter_size, 3, padding=1)
         _init_conv(self.init_conv, scale=1.0)
@@ -713,12 +744,59 @@ class ImageEncoder(nn.Module):
         )
         self.final_bn = nn.BatchNorm2d(out_channels)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """
+        # ---- Decoder (optional, for autoencoder training) --------------- #
+        if self.has_decoder:
+            decoder_block_mults = list(decoder_block_mults)
+            n_dec_stages = len(decoder_block_mults)
+
+            if decoder_blocks_per_stage is None:
+                decoder_blocks_per_stage = [1] * n_dec_stages
+            assert len(decoder_blocks_per_stage) == n_dec_stages
+
+            dec_attn_set = set(decoder_attention_after or [])
+            dec_no_up_set = set(decoder_no_upsample_at or [])
+
+            # Project from bottleneck channels back to first decoder width
+            first_dec_ch = decoder_block_mults[0] * filter_size
+            self.dec_init_conv = nn.Conv2d(out_channels, first_dec_ch, 1)
+            _init_conv(self.dec_init_conv, scale=1.0)
+
+            self.dec_stages = nn.ModuleList()
+            dec_ch_in = first_dec_ch
+            for idx, mult in enumerate(decoder_block_mults):
+                dec_ch_out = mult * filter_size
+                dec_stage = nn.ModuleDict()
+
+                # Upsample first (unless skipped)
+                do_up = idx not in dec_no_up_set
+                if do_up:
+                    dec_stage["upsample"] = Upsample(dec_ch_in)
+
+                # ResConvBlocks
+                res_blocks = nn.ModuleList()
+                # First block handles channel change
+                res_blocks.append(ResConvBlock(dec_ch_in, dec_ch_out, kernel_size, dropout, True, activation))
+                for _ in range(decoder_blocks_per_stage[idx] - 1):
+                    res_blocks.append(ResConvBlock(dec_ch_out, dec_ch_out, kernel_size, dropout, True, activation))
+                dec_stage["res_blocks"] = res_blocks
+
+                if idx in dec_attn_set:
+                    dec_stage["attn"] = MultiHeadAttentionBlock(dec_ch_out, num_heads=num_heads, groups=groups)
+
+                self.dec_stages.append(dec_stage)
+                dec_ch_in = dec_ch_out
+
+            # Final decoder projection back to input image channels
+            self.dec_final_conv = nn.Conv2d(dec_ch_in, in_channels, 1)
+            _init_conv(self.dec_final_conv, scale=1.0)
+
+    def encode(self, x: torch.Tensor) -> torch.Tensor:
+        """Encoder-only forward pass.
+
         Args:
             x: (B, C, H, W)
         Returns:
-            (B, out_channels, H_lat, W_lat)  where H_lat depends on num downsamples
+            (B, out_channels, H_lat, W_lat) bottleneck embedding.
         """
         h = self.init_conv(x)
 
@@ -734,6 +812,44 @@ class ImageEncoder(nn.Module):
         h = self.final_attn(h)
         h = self.act_fn(h)
         return self.final_bn(h)
+
+    def decode(self, z: torch.Tensor) -> torch.Tensor:
+        """Decoder forward pass (only available when decoder is built).
+
+        Args:
+            z: (B, out_channels, H_lat, W_lat) bottleneck embedding.
+        Returns:
+            (B, in_channels, H, W) reconstructed image.
+        """
+        assert self.has_decoder, "Decoder not built — pass decoder_block_mults to enable."
+        h = self.dec_init_conv(z)
+
+        for stage in self.dec_stages:
+            if "upsample" in stage:
+                h = stage["upsample"](h)
+            for blk in stage["res_blocks"]:
+                h = blk(h)
+            if "attn" in stage:
+                h = stage["attn"](h)
+
+        return self.dec_final_conv(h)
+
+    def forward(self, x: torch.Tensor):
+        """Full forward pass.
+
+        If a decoder is present (autoencoder mode):
+            Returns ``(embedding, reconstruction)`` — a tuple of two tensors.
+        Otherwise (encoder-only, backward-compatible):
+            Returns the embedding tensor directly.
+
+        Args:
+            x: (B, C, H, W)
+        """
+        embedding = self.encode(x)
+        if self.has_decoder:
+            reconstruction = self.decode(embedding)
+            return embedding, reconstruction
+        return embedding
 
 
 # ========================================================================== #
@@ -783,6 +899,9 @@ class Denoiser(nn.Module):
         num_heads: int = 1,
     ):
         super().__init__()
+        self.latent_channels = latent_channels
+        self.cond_channels = cond_channels
+        
         if out_channels is None:
             out_channels = latent_channels
 

@@ -43,7 +43,7 @@ def sample_segmentation(model, diffusion, image, num_samples=1, device='cuda', u
     with torch.no_grad():
         # 1. Encode Image to get conditioning embedding
         # Result: (B, LatentChannels, H_lat, W_lat)
-        img_embedding = model.image_encoder(image)
+        img_embedding = model.image_encoder.encode(image)
         
         # 2. Define the denoising loop function
         # The diffusion loop expects a model function: (x_t, t, **kwargs) -> output

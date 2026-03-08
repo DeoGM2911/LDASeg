@@ -1,14 +1,12 @@
 """
-Training script for Image Encoder.
+Training script for Image Encoder (convolutional autoencoder).
 
 Usage:
     python train_img_enc.py --config config/train_img_enc_config.ini
 
 Loss:
-    TODO: Define a proper loss function for the Image Encoder.
-    Currently uses a placeholder random loss (MSE between embedding and random target).
-    This should be replaced with a contrastive loss, reconstruction loss, or
-    other suitable objective.
+    Combined L1 + SSIM reconstruction loss:
+    L = lambda_l1 * L1(reconstruction, image) + lambda_ssim * (1 - SSIM(reconstruction, image))
 
 Checkpoint saves:
     - image_encoder_state_dict
@@ -30,6 +28,7 @@ import numpy as np
 # Local imports
 from dataloader import LIDCDataset, parse_augmentation_config
 from denoiser import build_image_encoder_from_config
+from losses import CombinedL1SSIMLoss
 
 SCRIPT_DIR = os.path.abspath(os.path.dirname(__file__))
 
@@ -95,24 +94,17 @@ def get_lr_scheduler(optimizer, config, steps_per_epoch):
 
 
 # --- Validation ---
-def validate(image_encoder, val_loader, device):
-    """Validation loop for Image Encoder. Returns average validation loss."""
+def validate(image_encoder, val_loader, criterion, device):
+    """Validation loop for Image Encoder autoencoder. Returns average validation loss."""
     image_encoder.eval()
     val_loss_total = 0.0
-
-    # TODO: Replace with proper loss function
-    criterion_mse = nn.MSELoss()
 
     with torch.no_grad():
         for images, masks in val_loader:
             images = images.to(device)
 
-            embedding = image_encoder(images)
-
-            # TODO: Replace this placeholder loss with a proper objective
-            # Current: MSE between embedding and zeros (meaningless, for pipeline testing only)
-            target = torch.zeros_like(embedding)
-            loss = criterion_mse(embedding, target)
+            embedding, reconstruction = image_encoder(images)
+            loss = criterion(reconstruction, images)
 
             val_loss_total += loss.item()
 
@@ -210,10 +202,24 @@ def train(args):
     use_amp = train_cfg.getboolean('Training', 'MixedPrecision')
     grad_clip_norm = train_cfg.getfloat('Training', 'GradClipNorm', fallback=1.0)
 
-    # 7. Loss
-    # TODO: Replace with proper loss function for image encoder training
-    criterion_mse = nn.MSELoss()
-    logging.warning("Using PLACEHOLDER loss (MSE to zeros). Replace with proper objective!")
+    # 7. Loss — Combined L1 + SSIM reconstruction loss
+    lambda_l1 = train_cfg.getfloat('Losses', 'Lambda_L1')
+    lambda_ssim = train_cfg.getfloat('Losses', 'Lambda_SSIM')
+    ssim_window = train_cfg.getint('Losses', 'SSIMWindowSize')
+    in_channels = load_config(img_enc_config_path).getint('ImageEncoder', 'InChannels')
+    criterion = CombinedL1SSIMLoss(
+        lambda_l1=lambda_l1,
+        lambda_ssim=lambda_ssim,
+        window_size=ssim_window,
+        num_channels=in_channels,
+    ).to(device)
+    logging.info(f"Loss: CombinedL1SSIMLoss (lambda_l1={lambda_l1}, lambda_ssim={lambda_ssim}, window={ssim_window})")
+
+    # Verify model has decoder
+    assert image_encoder.has_decoder, (
+        "ImageEncoder must have a decoder for autoencoder training. "
+        "Add a [Decoder] section to image_encoder_config.ini."
+    )
 
     # 8. Training Loop
     epochs = train_cfg.getint('Training', 'Epochs')
@@ -240,19 +246,11 @@ def train(args):
             optimizer.zero_grad()
 
             with autocast(enabled=use_amp, dtype=torch.bfloat16):
-                # Forward
-                embedding = image_encoder(images)  # (B, 1, H_lat, W_lat)
+                # Forward: autoencoder returns (embedding, reconstruction)
+                embedding, reconstruction = image_encoder(images)
 
-                # ============================================================
-                # TODO: Replace this placeholder loss with a proper objective.
-                # Options to consider:
-                #   - Contrastive loss with label encoder embeddings
-                #   - Reconstruction loss
-                #   - Feature matching loss
-                # Current: MSE between embedding and zeros (meaningless)
-                # ============================================================
-                target = torch.zeros_like(embedding)
-                loss_total = criterion_mse(embedding, target)
+                # Reconstruction loss: L1 + SSIM
+                loss_total = criterion(reconstruction, images)
 
             # Backward
             loss_total.backward()
@@ -282,7 +280,7 @@ def train(args):
         # Validation
         avg_val_loss = float('inf')
         if val_loader:
-            val_metrics = validate(image_encoder, val_loader, device)
+            val_metrics = validate(image_encoder, val_loader, criterion, device)
             avg_val_loss = val_metrics['loss']
             logging.info(f"Epoch {epoch+1} Val Loss: {avg_val_loss:.6f}")
             print(f"Epoch {epoch+1} Val Loss: {avg_val_loss:.6f}")
@@ -295,9 +293,13 @@ def train(args):
         # Checkpointing
         if (epoch + 1) % save_interval == 0:
             checkpoint_path = os.path.join(log_dir, f"img_enc_checkpoint_epoch_{epoch+1}.pth")
+            # Encoder-only state dict: filter out decoder parameters (dec_*)
+            enc_only_sd = {k: v for k, v in image_encoder.state_dict().items()
+                          if not k.startswith('dec_')}
             state_dict = {
                 'epoch': epoch + 1,
                 'image_encoder_state_dict': image_encoder.state_dict(),
+                'encoder_only_state_dict': enc_only_sd,
                 'optimizer_state_dict': optimizer.state_dict(),
                 'scheduler_state_dict': scheduler.state_dict(),
                 'loss': avg_train_loss,
@@ -313,9 +315,12 @@ def train(args):
             if current_metric < best_metric - min_delta:
                 best_metric = current_metric
                 patience_counter = 0
+                enc_only_sd = {k: v for k, v in image_encoder.state_dict().items()
+                               if not k.startswith('dec_')}
                 state_dict = {
                     'epoch': epoch + 1,
                     'image_encoder_state_dict': image_encoder.state_dict(),
+                    'encoder_only_state_dict': enc_only_sd,
                     'optimizer_state_dict': optimizer.state_dict(),
                     'scheduler_state_dict': scheduler.state_dict(),
                     'loss': avg_train_loss,
