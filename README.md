@@ -1,5 +1,9 @@
 # LDASeg: Latent Diffusion for Ambiguous Medical Image Segmentation
 
+**Dung Dinh Tran, Grant Chau, Trung Nguyen**
+
+🏆 *Best course project (1st of 8 groups).*
+
 LDASeg produces several plausible segmentation masks for one image, the way
 different expert annotators would. It builds on
 [CIMD](https://github.com/aimansnigdha/Ambiguous-Medical-Image-Segmentation-using-Diffusion-Models)
@@ -98,21 +102,36 @@ python eval.py --config configs/eval_config.ini
 ```
 
 This draws `NumSamples` segmentations per test image and reports GED, MaxDice,
-CI, sensitivity and agreement. Results are written to `eval_results/`. To
-measure sampling speed alone:
+CI, sensitivity and agreement. Results are written to `eval_results/`.
+
+The `[Evaluation]` section of the config selects the sampler:
+
+| Option | Meaning |
+|---|---|
+| `Sampler` | `DDPM` (ancestral). Uses the learned variance when `LearnSigma = True`. `DDIM` is the alternative. |
+| `SamplingSteps` | Number of denoising steps. `0` means all diffusion timesteps (1000). Fewer steps, e.g. `50` with DDIM, are much faster. |
+| `Eta` | DDIM stochasticity (`0` = deterministic). |
+| `CFGScale` | Classifier-free guidance scale (`1.0` = off). |
+
+To measure sampling speed alone:
 
 ```bash
 python tools/benchmark_sampling.py --device cuda --batch-size 4 --repeats 3
+python tools/benchmark_sampling.py --device cuda --sampler DDIM --steps 50
 ```
 
 ## Results
 
 LIDC-IDRI test split:
 
-| Method | GED ↓ | MaxDice ↑ | CI ↑ | Sampling time / image ↓ |
-|---|---|---|---|---|
-| CIMD (baseline) | TODO | TODO | TODO | TODO |
-| LDASeg (ours)   | TODO | TODO | TODO | TODO |
+| Model | GED ↓ | $D_{max}$ ↑ | CI ↑ | Denoiser Size | Total Size |
+|---|---:|---:|---:|---:|---:|
+| [CIMD](https://github.com/aimansnigdha/Ambiguous-Medical-Image-Segmentation-using-Diffusion-Models) | 0.5790 | 0.5471 | 0.6365 | 80 M | 84 M |
+| **LDASeg-mini** | 0.5399 | 0.5880 | 0.4795 | 1.5 M | 4.5 M |
+| **LDASeg** | **0.4345** | **0.6920** | **0.6848** | 20 M | 40 M |
+
+Inference on 1,500 LIDC-IDRI samples takes **5 hours with LDASeg** and 8 hours
+with CIMD.
 
 ![Qualitative comparison](assets/qualitative.png)
 
@@ -133,6 +152,17 @@ python tests/test_train_denoiser.py
   through the CIMD codebase.
 - Problem setup, dataset preparation and evaluation metrics follow
   [CIMD](https://github.com/aimansnigdha/Ambiguous-Medical-Image-Segmentation-using-Diffusion-Models).
+
+## Citation
+
+```bibtex
+@misc{tran2026ldaseg,
+  title  = {LDASeg: Latent Diffusion for Ambiguous Medical Image Segmentation},
+  author = {Tran, Dung Dinh and Chau, Grant and Nguyen, Trung},
+  year   = {2026},
+  note   = {Course project}
+}
+```
 
 ## License
 

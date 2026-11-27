@@ -7,6 +7,7 @@ batch.
 
 Usage:
     python tools/benchmark_sampling.py --device cuda --batch-size 4 --repeats 3
+    python tools/benchmark_sampling.py --device cuda --sampler DDIM --steps 50
 """
 
 import argparse
@@ -34,6 +35,9 @@ def main():
     parser.add_argument("--image-size", type=int, default=128)
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--cfg-scale", type=float, default=1.0)
+    parser.add_argument("--sampler", choices=["DDPM", "DDIM"], default="DDPM")
+    parser.add_argument("--steps", type=int, default=0, help="Denoising steps (0 = all timesteps)")
+    parser.add_argument("--eta", type=float, default=0.0, help="DDIM eta")
     parser.add_argument("--checkpoint", default=None, help="Optional denoiser checkpoint (.pth)")
     args = parser.parse_args()
 
@@ -55,14 +59,16 @@ def main():
     diffusion = create_gaussian_diffusion(steps=steps, noise_schedule=schedule)
 
     image = torch.randn(args.batch_size, 4, args.image_size, args.image_size)
-    print(f"Device: {args.device} | batch: {args.batch_size} | diffusion steps: {diffusion.num_timesteps}")
+    steps = args.steps or diffusion.num_timesteps
+    print(f"Device: {args.device} | batch: {args.batch_size} | sampler: {args.sampler} | steps: {steps}")
 
     for r in range(args.repeats):
         if args.device.startswith("cuda"):
             torch.cuda.synchronize()
         start = time.perf_counter()
         pred = sample_segmentation(model, diffusion, image, num_samples=1, device=args.device,
-                                   cfg_scale=args.cfg_scale)
+                                   cfg_scale=args.cfg_scale, use_ddim=args.sampler == "DDIM",
+                                   sampling_steps=args.steps, eta=args.eta)
         if args.device.startswith("cuda"):
             torch.cuda.synchronize()
         elapsed = time.perf_counter() - start

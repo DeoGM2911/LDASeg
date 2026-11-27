@@ -2,28 +2,56 @@
 Sampling utilities for LDASeg.
 
 Functions:
-1. sample_segmentation: End-to-end sampling from input image to segmentation mask.
-2. get_distribution_params: Forward pass to retrieve Prior/Posterior distributions.
-3. segmentation_sample_loop: Wraps sampling loop for easy import.
+1. sample_segmentation: end-to-end sampling from an input image to a segmentation mask
+   (DDPM with optional learned variance, or DDIM; both support step skipping).
+2. get_distribution_params: forward pass to retrieve the prior/posterior distributions.
+3. compute_metrics_for_dataloader: sample several masks per image and compute GED, MaxDice, CI.
 """
 
+import math
+
+import numpy as np
 import torch
-import torch.nn.functional as F
 from tqdm import tqdm
 
-def sample_segmentation(model, diffusion, image, num_samples=1, device='cuda', use_ddim=False, latent_size=None, cfg_scale=1.0):
+
+def sampling_timesteps(num_timesteps, sampling_steps=None):
+    """Return the (descending) diffusion timesteps visited during sampling.
+
+    ``sampling_steps`` of ``None``/``0`` (or >= ``num_timesteps``) visits every
+    timestep; otherwise ``sampling_steps`` evenly spaced timesteps from
+    ``num_timesteps - 1`` down to ``0`` are used.
+    """
+    if not sampling_steps or sampling_steps >= num_timesteps:
+        return list(range(num_timesteps - 1, -1, -1))
+    steps = np.linspace(0, num_timesteps - 1, sampling_steps).round().astype(int)
+    return sorted(set(steps.tolist()), reverse=True)
+
+
+def sample_segmentation(model, diffusion, image, num_samples=1, device='cuda', use_ddim=False,
+                        latent_size=None, cfg_scale=1.0, sampling_steps=None, eta=0.0):
     """
     Sample segmentation mask(s) for a given input image.
 
     Args:
         model (LDASeg): The trained LDASeg model.
-        diffusion (GaussianDiffusion): The diffusion process object.
+        diffusion (GaussianDiffusion): Diffusion process providing the noise schedule
+            (``alphas_cumprod``). Create it without timestep respacing and use
+            ``sampling_steps`` to skip steps instead.
         image (torch.Tensor): Input image tensor (B, C, H, W).
-        num_samples (int): Number of samples per image in batch.
+        num_samples (int): Number of samples when B == 1 (the image is replicated).
         device (str/torch.device): Device to run on.
-        use_ddim (bool): Whether to use DDIM sampling (faster) or DDPM (default).
+        use_ddim (bool): Use the DDIM update instead of the ancestral DDPM update.
         latent_size (int or None): Spatial size of the latent. If None, reads
             from model.latent_size or defaults to H // 8.
+        cfg_scale (float): Classifier-free guidance scale (> 1 enables CFG).
+        sampling_steps (int or None): Number of denoising steps. None/0 = all
+            ``diffusion.num_timesteps`` steps.
+        eta (float): DDIM stochasticity (0 = deterministic DDIM, 1 ~ DDPM). Ignored for DDPM.
+
+    With DDPM, if the denoiser predicts a variance (``LearnSigma = True``) the
+    learned variance is used (interpolation between the posterior variance and
+    beta, as in Improved DDPM); otherwise the fixed posterior variance is used.
 
     Returns:
         torch.Tensor: Predicted segmentation mask (B, 1, H, W) integer labels.
@@ -31,7 +59,7 @@ def sample_segmentation(model, diffusion, image, num_samples=1, device='cuda', u
     model.eval()
     image = image.to(device)
     B, C, H, W = image.shape
-    
+
     # Determine latent spatial dimensions
     if latent_size is not None:
         H_lat = W_lat = latent_size
@@ -39,100 +67,78 @@ def sample_segmentation(model, diffusion, image, num_samples=1, device='cuda', u
         H_lat = W_lat = model.latent_size
     else:
         H_lat, W_lat = H // 8, W // 8  # default fallback
-    
-    # Determine latent channels
+
     latent_channels = getattr(model, 'latent_channels', 1)
 
+    alphas_cumprod = np.asarray(diffusion.alphas_cumprod, dtype=np.float64)
+    # A SpacedDiffusion maps its own step indices to the timesteps the model was trained on.
+    timestep_map = getattr(diffusion, 'timestep_map', None)
+
     with torch.no_grad():
-        # 1. Encode Image to get conditioning embedding
-        # Result: (B, LatentChannels, H_lat, W_lat)
+        # 1. Encode image to get the conditioning embedding
         img_embedding = model.image_encoder.encode(image)
-        
-        # 2. Define the denoising loop function
-        # The diffusion loop expects a model function: (x_t, t, **kwargs) -> output
-        # We pass img_embedding as context via model_kwargs.
-        def model_fn(x, t, context=None, **kwargs):
-            # x: (B, 1, H_lat, W_lat) noisy latent
-            # context: (B, ..., H_lat, W_lat) image embedding
-            # t: (B,) timesteps
+
+        def model_fn(x, t, context):
             if cfg_scale > 1.0:
-                # Classifier-Free Guidance dual-pass
+                # Classifier-free guidance: guide eps only, keep the conditional variance
                 cond_pred = model.denoiser(x, context, t)
                 uncond_pred = model.denoiser(x, None, t)
-                
                 L = x.shape[1]
                 if cond_pred.shape[1] == 2 * L:
                     cond_eps, cond_var = torch.split(cond_pred, L, dim=1)
                     uncond_eps, _ = torch.split(uncond_pred, L, dim=1)
-                    
                     cfg_eps = uncond_eps + cfg_scale * (cond_eps - uncond_eps)
                     return torch.cat([cfg_eps, cond_var], dim=1)
-                else:
-                    return uncond_pred + cfg_scale * (cond_pred - uncond_pred)
-            else:
-                return model.denoiser(x, context, t)
-        
-        # 3. Create noise and sample
-        # If batch size > 1, we might want to sample multiple times per image?
-        # For now, assume 1-to-1 mapping or broadcast img_embedding if num_samples > 1.
-        # If num_samples > 1 and B=1, we replicate img_embedding.
-        
+                return uncond_pred + cfg_scale * (cond_pred - uncond_pred)
+            return model.denoiser(x, context, t)
+
         if num_samples > 1 and B == 1:
             img_embedding = img_embedding.repeat(num_samples, 1, 1, 1)
             B = num_samples
-        
-        shape = (B, latent_channels, H_lat, W_lat) # Latent shape (latent_channels)
-        
-        # --- Custom reverse diffusion loop ---
-        # We avoid using diffusion.p_sample_loop_progressive because it
-        # contains legacy channel-slicing logic (org_MRI concatenation,
-        # C=1 hardcoding) that breaks when latent_channels > 1.
-        x_t = torch.randn(*shape, device=device)
-        
-        timesteps = list(range(diffusion.num_timesteps))[::-1]
-        for i in timesteps:
-            t = torch.tensor([i] * B, device=device).long()
-            model_out = model_fn(x_t, diffusion._scale_timesteps(t), context=img_embedding)
-            
-            # Extract eps prediction (handle learn_sigma)
+
+        # 2. Reverse diffusion in latent space
+        x_t = torch.randn(B, latent_channels, H_lat, W_lat, device=device)
+        steps = sampling_timesteps(len(alphas_cumprod), sampling_steps)
+
+        for k, i in enumerate(steps):
+            i_prev = steps[k + 1] if k + 1 < len(steps) else -1
+            a_t = alphas_cumprod[i]
+            a_prev = alphas_cumprod[i_prev] if i_prev >= 0 else 1.0
+
+            t_model = int(timestep_map[i]) if timestep_map is not None else i
+            t = torch.full((B,), t_model, device=device, dtype=torch.long)
+            model_out = model_fn(x_t, t, img_embedding)
+
             if model_out.shape[1] == 2 * latent_channels:
-                eps_pred, model_var_values = torch.split(model_out, latent_channels, dim=1)
+                eps, var_values = torch.split(model_out, latent_channels, dim=1)
             else:
-                eps_pred = model_out
-            
-            # Predict x_0 from eps
-            alpha_cumprod_t = _extract(diffusion.alphas_cumprod, t, x_t.shape)
-            sqrt_recip = _extract(diffusion.sqrt_recip_alphas_cumprod, t, x_t.shape)
-            sqrt_recipm1 = _extract(diffusion.sqrt_recipm1_alphas_cumprod, t, x_t.shape)
-            pred_x0 = sqrt_recip * x_t - sqrt_recipm1 * eps_pred
-            
-            # Compute posterior mean and variance
-            post_mean_coef1 = _extract(diffusion.posterior_mean_coef1, t, x_t.shape)
-            post_mean_coef2 = _extract(diffusion.posterior_mean_coef2, t, x_t.shape)
-            model_mean = post_mean_coef1 * pred_x0 + post_mean_coef2 * x_t
-            
-            post_log_var = _extract(diffusion.posterior_log_variance_clipped, t, x_t.shape)
-            
-            noise = torch.randn_like(x_t) if i > 0 else torch.zeros_like(x_t)
-            x_t = model_mean + noise * torch.exp(0.5 * post_log_var)
-        
-        final_latent = x_t
-        
-        # 4. Decode latent to segmentation logits
-        decoded_logits = model.label_decoder(final_latent) # (B, NumClasses, H, W)
-        
-        # 5. Argmax to get integer mask
-        pred_mask = torch.argmax(decoded_logits, dim=1, keepdim=True) # (B, 1, H, W)
-        
-        return pred_mask
+                eps, var_values = model_out, None
 
+            pred_x0 = (x_t - math.sqrt(1.0 - a_t) * eps) / math.sqrt(a_t)
+            noise = torch.randn_like(x_t) if i_prev >= 0 else torch.zeros_like(x_t)
 
-def _extract(arr, timesteps, broadcast_shape):
-    """Extract values from a 1-D numpy array for a batch of indices."""
-    res = torch.from_numpy(arr).float().to(device=timesteps.device)[timesteps]
-    while len(res.shape) < len(broadcast_shape):
-        res = res[..., None]
-    return res.expand(broadcast_shape)
+            if use_ddim:
+                sigma = eta * math.sqrt((1.0 - a_prev) / (1.0 - a_t)) * math.sqrt(1.0 - a_t / a_prev)
+                mean = math.sqrt(a_prev) * pred_x0 + math.sqrt(max(1.0 - a_prev - sigma ** 2, 0.0)) * eps
+                x_t = mean + sigma * noise
+            else:
+                # Posterior q(x_prev | x_t, x_0) for an arbitrary (possibly skipped) step
+                beta = 1.0 - a_t / a_prev
+                post_var = beta * (1.0 - a_prev) / (1.0 - a_t)
+                mean = (beta * math.sqrt(a_prev) / (1.0 - a_t)) * pred_x0 \
+                    + ((1.0 - a_prev) * math.sqrt(1.0 - beta) / (1.0 - a_t)) * x_t
+                min_log = math.log(max(post_var, 1e-20))
+                if var_values is not None:
+                    # LEARNED_RANGE: model output in [-1, 1] interpolates the log variance
+                    frac = (var_values + 1.0) / 2.0
+                    log_var = frac * math.log(beta) + (1.0 - frac) * min_log
+                    x_t = mean + torch.exp(0.5 * log_var) * noise
+                else:
+                    x_t = mean + math.exp(0.5 * min_log) * noise
+
+        # 3. Decode latent to segmentation logits and take the argmax
+        decoded_logits = model.label_decoder(x_t)  # (B, NumClasses, H, W)
+        return torch.argmax(decoded_logits, dim=1, keepdim=True)  # (B, 1, H, W)
 
 
 def get_distribution_params(model, image, mask, t, device='cuda'):
@@ -159,7 +165,8 @@ def get_distribution_params(model, image, mask, t, device='cuda'):
         
     return output
 
-def compute_metrics_for_dataloader(model, diffusion, dataloader, num_samples=4, device='cuda', use_ddim=False, latent_size=None, cfg_scale=1.0):
+def compute_metrics_for_dataloader(model, diffusion, dataloader, num_samples=4, device='cuda', use_ddim=False,
+                                   latent_size=None, cfg_scale=1.0, sampling_steps=None, eta=0.0):
     """
     Compute GED, Max Dice, and Collective Insight for a given dataloader.
     
@@ -169,7 +176,7 @@ def compute_metrics_for_dataloader(model, diffusion, dataloader, num_samples=4, 
         dataloader (DataLoader): Validation dataloader.
         num_samples (int): Number of samples per image to generate for metrics. Usually matches number of annotators.
         device: Device.
-        use_ddim (bool): Whether to use DDIM sampling (faster) or DDPM (default).
+        use_ddim, latent_size, cfg_scale, sampling_steps, eta: see ``sample_segmentation``.
         
     Returns:
         dict: Aggregated metrics.
@@ -200,7 +207,9 @@ def compute_metrics_for_dataloader(model, diffusion, dataloader, num_samples=4, 
         preds = []
         for _ in range(num_samples):
             # sample_segmentation returns (B, 1, H, W)
-            pred = sample_segmentation(model, diffusion, images, num_samples=1, device=device, use_ddim=use_ddim, latent_size=latent_size, cfg_scale=cfg_scale)
+            pred = sample_segmentation(model, diffusion, images, num_samples=1, device=device,
+                                       use_ddim=use_ddim, latent_size=latent_size, cfg_scale=cfg_scale,
+                                       sampling_steps=sampling_steps, eta=eta)
             preds.append(pred)
         
         preds = torch.stack(preds, dim=0) # (M, B, 1, H, W)

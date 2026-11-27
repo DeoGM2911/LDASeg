@@ -118,8 +118,15 @@ def main():
     # 6. Compute Metrics
     num_samples = eval_cfg.getint('Evaluation', 'NumSamples')
     sampler = eval_cfg.get('Evaluation', 'Sampler', fallback='DDIM').strip().upper()
+    if sampler not in ('DDPM', 'DDIM'):
+        raise ValueError(f"Unknown Sampler '{sampler}' (expected DDPM or DDIM)")
     use_ddim = sampler == 'DDIM'
-    print(f"Starting evaluation (Samples per image: {num_samples}, Sampler: {sampler})...")
+    sampling_steps = eval_cfg.getint('Evaluation', 'SamplingSteps', fallback=0)
+    eta = eval_cfg.getfloat('Evaluation', 'Eta', fallback=0.0)
+    cfg_scale = eval_cfg.getfloat('Evaluation', 'CFGScale', fallback=1.0)
+    steps_str = sampling_steps if sampling_steps else diffusion.num_timesteps
+    print(f"Starting evaluation (Samples per image: {num_samples}, Sampler: {sampler}, "
+          f"Steps: {steps_str}, CFG scale: {cfg_scale})...")
     
     start_time = time.perf_counter()
     metrics = compute_metrics_for_dataloader(
@@ -128,7 +135,10 @@ def main():
         dataloader, 
         num_samples=num_samples, 
         device=device,
-        use_ddim=use_ddim
+        use_ddim=use_ddim,
+        cfg_scale=cfg_scale,
+        sampling_steps=sampling_steps,
+        eta=eta,
     )
     
     end_time = time.perf_counter()
@@ -142,7 +152,7 @@ def main():
     # Optional: Save results to a file
     output_dir = cfg_path('Evaluation', 'OutputDir', fallback=os.path.dirname(denoiser_ckpt_path) or '.')
     os.makedirs(output_dir, exist_ok=True)
-    results_filename = f'eval_results_{sampler.lower()}.txt'
+    results_filename = f'eval_results_{sampler.lower()}_{steps_str}steps.txt'
     results_path = os.path.join(output_dir, results_filename)
     with open(results_path, 'w') as f:
         f.write("Evaluation Results:\n")
