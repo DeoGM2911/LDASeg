@@ -1,6 +1,14 @@
+# Data and outputs
 data/
-results
+results/
+training_logs/
+eval_results/
+*.pth
 
+# Temporary files created by the test suite
+tests/temp_*
+
+# Python
 __pycache__/
 *.pyc
 *.pyo
@@ -8,4 +16,6 @@ __pycache__/
 .venv/
 venv/
 .env
+
+# OS
 .DS_Store

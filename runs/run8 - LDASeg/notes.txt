@@ -1,8 +1,0 @@
-Add VAE-KL loss for stability
-Increase Latent size
-Different learning rates for different components
-
-_________________________________________
-No learned reversed variance
-Train VAE and diffusion model together
- 
