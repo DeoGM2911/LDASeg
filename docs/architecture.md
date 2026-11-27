@@ -6,14 +6,14 @@
 
 | Component | Parameters | % of Total |
 |:---|---:|---:|
-| LabelEncoder | 4,105,976 | 10.2% |
-| LabelDecoder | 7,757,190 | 19.2% |
-| ImageEncoder (encoder-only) | 4,976,048 | 12.3% |
-| ImageEncoder Decoder *(AE training only)* | 5,065,412 | 12.6% |
-| Denoiser | 20,741,624 | 51.4% |
-| Prior | 1,375,788 | 3.4% |
-| Posterior | 1,375,788 | 3.4% |
-| **Grand Total (inference)** | **40,332,414** | **100.0%** |
+| LabelEncoder | 4,104,422 | 10.2% |
+| LabelDecoder | 7,750,278 | 19.2% |
+| ImageEncoder (encoder-only) | 4,972,973 | 12.3% |
+| ImageEncoder Decoder *(AE training only)* | 5,061,572 | 12.6% |
+| Denoiser | 20,734,402 | 51.4% |
+| Prior | 1,370,604 | 3.4% |
+| Posterior | 1,370,604 | 3.4% |
+| **Grand Total (inference)** | **40,303,283** | **100.0%** |
 
 ## Data Path — Output Shapes Across Stages
 
@@ -33,14 +33,14 @@
 | ResConvBlock [8] | `(1, 256, 16, 16)` |
 | ResConvBlock [9] | `(1, 256, 16, 16)` |
 | ResConvBlock [10] | `(1, 256, 16, 16)` |
-| Proj 1×1 → mu | `(1, 4, 16, 16)` |
-| Proj 1×1 → logvar | `(1, 4, 16, 16)` |
+| Proj 1×1 → mu | `(1, 1, 16, 16)` |
+| Proj 1×1 → logvar | `(1, 1, 16, 16)` |
 
 ### 2. Label Decoder
 
 | Stage | Output Shape |
 |:---|:---|
-| Input latent z | `(1, 4, 16, 16)` |
+| Input latent z | `(1, 1, 16, 16)` |
 | ConvTranspose2d [0] | `(1, 256, 32, 32)` |
 |   ResConvBlock [0.0] | `(1, 256, 32, 32)` |
 |   ResConvBlock [0.1] | `(1, 256, 32, 32)` |
@@ -69,15 +69,15 @@
 |   ResConvBlock [3.extra.1] | `(1, 128, 16, 16)` |
 | ConvBlock [3] | `(1, 128, 16, 16)` |
 |   MHAttention [3] | `(1, 128, 16, 16)` |
-| Final Conv 1×1 | `(1, 16, 16, 16)` |
-| Final MHAttention | `(1, 16, 16, 16)` |
-| BatchNorm → embedding | `(1, 16, 16, 16)` |
+| Final Conv 1×1 | `(1, 1, 16, 16)` |
+| Final MHAttention | `(1, 1, 16, 16)` |
+| BatchNorm → embedding | `(1, 1, 16, 16)` |
 
 ### 4. Image Encoder Decoder (AE training only)
 
 | Stage | Output Shape |
 |:---|:---|
-| Bottleneck embedding | `(1, 16, 16, 16)` |
+| Bottleneck embedding | `(1, 1, 16, 16)` |
 | Dec Init Conv 1×1 | `(1, 256, 16, 16)` |
 | Upsample [0] | `(1, 256, 32, 32)` |
 |   ResConvBlock [0.0] | `(1, 256, 32, 32)` |
@@ -95,8 +95,8 @@
 
 | Stage | Output Shape |
 |:---|:---|
-| Input noisy latent | `(1, 4, 16, 16)` |
-| Conditioning embedding | `(1, 16, 16, 16)` |
+| Input noisy latent | `(1, 1, 16, 16)` |
+| Conditioning embedding | `(1, 1, 16, 16)` |
 | Stem Conv (latent + cond) | `(1, 32, 16, 16)` |
 | Time embedding | `(1, 128)` |
 | Down L0 ResBlock | `(1, 32, 16, 16)` |
@@ -124,17 +124,17 @@
 | Mid MHAttn | `(1, 256, 2, 2)` |
 | Mid ResBlock 2 | `(1, 256, 2, 2)` |
 | ... (skip connections in up path) ... | — |
-| Output (predicted noise) | `(1, 8, 16, 16)` |
+| Output (predicted noise) | `(1, 1, 16, 16)` |
 
 ### 6. Prior / Posterior
 
 | Stage | Shape |
 |:---|:---|
-| Prior input: img_embedding | `(1, 16, 16, 16)` |
-| Prior input: noisy_encoded | `(1, 4, 16, 16)` |
+| Prior input: img_embedding | `(1, 1, 16, 16)` |
+| Prior input: noisy_encoded | `(1, 1, 16, 16)` |
 | Prior output μ,σ | `(1, 6)` |
-| Posterior input: img_embedding | `(1, 16, 16, 16)` |
-| Posterior input: denoiser_eps | `(1, 4, 16, 16)` |
+| Posterior input: img_embedding | `(1, 1, 16, 16)` |
+| Posterior input: denoiser_eps | `(1, 1, 16, 16)` |
 | Posterior output μ,σ | `(1, 6)` |
 
 ## Detailed Parameter Breakdown
@@ -151,15 +151,15 @@
 | ResConvBlock [8] | 919,808 |
 | ResConvBlock [9] | 1,247,488 |
 | ResConvBlock [10] | 1,247,488 |
-| Proj 1×1 | 2,056 |
-| LayerNorm | 16 |
-| **Total** | **4,105,976** |
+| Proj 1×1 | 514 |
+| LayerNorm | 4 |
+| **Total** | **4,104,422** |
 
 ### Label Decoder
 
 | Layer | Parameters |
 |:---|---:|
-| ConvTranspose2d [0] | 9,472 |
+| ConvTranspose2d [0] | 2,560 |
 | ResConvBlock [0.0] | 1,247,488 |
 | ResConvBlock [0.1] | 1,247,488 |
 | ResConvBlock [0.2] | 1,247,488 |
@@ -171,7 +171,7 @@
 | ResConvBlock [2.1] | 312,448 |
 | Head Conv1×1 | 258 |
 | Head BatchNorm | 4 |
-| **Total** | **7,757,190** |
+| **Total** | **7,750,278** |
 
 ### Image Encoder (encoder path)
 
@@ -188,16 +188,16 @@
 | ResConvBlock [3.extra.1] | 312,448 |
 | ConvBlock [3] | 311,936 |
 | MHAttention [3] | 66,304 |
-| Final Conv 1×1 | 2,064 |
-| Final MHAttention | 1,120 |
-| Final BatchNorm | 32 |
-| **Total** | **4,976,048** |
+| Final Conv 1×1 | 129 |
+| Final MHAttention | 10 |
+| Final BatchNorm | 2 |
+| **Total** | **4,972,973** |
 
 ### Image Encoder Decoder (AE training only)
 
 | Layer | Parameters |
 |:---|---:|
-| Dec Init Conv 1×1 | 4,352 |
+| Dec Init Conv 1×1 | 512 |
 | Upsample [0] | 590,080 |
 | ResConvBlock [0.0] | 1,247,488 |
 | ResConvBlock [0.1] | 1,247,488 |
@@ -209,13 +209,13 @@
 | Upsample [2] | 147,584 |
 | ResConvBlock [2.0] | 119,360 |
 | Dec Final Conv 1×1 | 260 |
-| **Total** | **5,065,412** |
+| **Total** | **5,061,572** |
 
 ### Denoiser (U-Net)
 
 | Layer | Parameters |
 |:---|---:|
-| Stem Conv2d | 5,792 |
+| Stem Conv2d | 608 |
 | TimeMLP | 66,048 |
 | Down L0 ResBlock | 22,752 |
 | Down L0 ResBlock | 22,752 |
@@ -269,20 +269,20 @@
 | Up L3 ResBlock | 34,112 |
 | Up L3 ResBlock | 34,112 |
 | Final GroupNorm | 64 |
-| Final Conv 3×3 | 2,312 |
-| **Total** | **20,741,608** |
+| Final Conv 3×3 | 289 |
+| **Total** | **20,734,401** |
 
 ### Prior
 
 | Layer | Parameters |
 |:---|---:|
-| Total | 1,375,788 |
-| **Total** | **1,375,788** |
+| Total | 1,370,604 |
+| **Total** | **1,370,604** |
 
 ### Posterior
 
 | Layer | Parameters |
 |:---|---:|
-| Total | 1,375,788 |
-| **Total** | **1,375,788** |
+| Total | 1,370,604 |
+| **Total** | **1,370,604** |
 

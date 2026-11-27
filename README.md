@@ -2,7 +2,7 @@
 
 **Dung Dinh Tran, Grant Chau, Trung Nguyen**
 
-🏆 *Best course project (1st of 8 groups).*
+🏆 *Best course project (1st of 8 groups) in* CS 89.31/189, Deep Learning Generalization and Robustness.
 
 LDASeg produces several plausible segmentation masks for one image, the way
 different expert annotators would. It builds on
@@ -13,8 +13,8 @@ much cheaper.
 
 ![LDASeg overview](assets/LDASeg.png)
 
-**Training.** A mask encoder/decoder (label VAE) maps annotator masks to a
-`4 × 16 × 16` latent. An image encoder turns the CT slice into a conditioning
+**Training.** A mask encoder/decoder (label VAE) maps each 128 × 128
+annotator mask to a `1 × 16 × 16` latent (8× spatial compression). An image encoder turns the CT slice into a conditioning
 embedding. A U-Net denoiser learns to denoise mask latents conditioned on that
 embedding. As in CIMD, an ambiguity modelling network (AMN, prior) and an
 ambiguity controlling network (ACN, posterior) are aligned with a KL term to
@@ -79,11 +79,13 @@ the previous stages.
 ```bash
 python train_vae.py      --config configs/train_vae_config.ini       # -> training_logs/vae/best_vae.pth
 python train_img_enc.py  --config configs/train_img_enc_config.ini   # -> training_logs/img_enc/best_img_enc.pth
-python train_denoiser.py --config configs/train_denoiser_config.ini  # -> training_logs/denoiser/best_denoiser_ddim.pth
+python train_denoiser.py --config configs/train_denoiser_config.ini  # -> training_logs/denoiser/best_denoiser.pth
 ```
 
 `configs/train_denoiser_config.ini` points to the stage 1 and 2 checkpoints
-above by default. Architecture hyperparameters are in `vae_config.ini`,
+above by default. The configs reproduce the reported LDASeg architecture: a
+`1 × 16 × 16` latent, a 1-channel image embedding and a fixed reverse-process
+variance (`LearnSigma = False`). Architecture hyperparameters are in `vae_config.ini`,
 `image_encoder_config.ini` and `denoiser_config.ini`. See
 [docs/architecture.md](docs/architecture.md) for per-layer shapes and parameter
 counts, and [docs/learned_variance.md](docs/learned_variance.md) for the
@@ -131,7 +133,12 @@ LIDC-IDRI test split:
 | **LDASeg** | **0.4345** | **0.6920** | **0.6848** | 20 M | 40 M |
 
 Inference on 1,500 LIDC-IDRI samples takes **5 hours with LDASeg** and 8 hours
-with CIMD.
+with CIMD, that is, LDASeg boosts inference up to **37%**.
+
+**Training budget.** This was a 5-week course project, so compute time was
+limited. Every model in the table was trained for at most ~60k iterations,
+far fewer than in the CIMD paper. The CIMD numbers here therefore come from
+our own shorter training and are lower than those reported in the CIMD paper.
 
 ![Qualitative comparison](assets/qualitative.png)
 
@@ -160,7 +167,7 @@ python tests/test_train_denoiser.py
   title  = {LDASeg: Latent Diffusion for Ambiguous Medical Image Segmentation},
   author = {Tran, Dung Dinh and Chau, Grant and Nguyen, Trung},
   year   = {2026},
-  note   = {Course project}
+  note   = {Course project, CS 89.31/189: Deep Learning Generalization and Robustness}
 }
 ```
 

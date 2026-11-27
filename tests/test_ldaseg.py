@@ -59,6 +59,9 @@ class TestLDASeg(unittest.TestCase):
         import configparser
         import tempfile
         self.temp_configs = {}  # {(learn_sigma, latent_channels): (denoiser_path, vae_path)}
+        img_cfg = configparser.ConfigParser()
+        img_cfg.read(self.img_enc_config)
+        cond_channels = img_cfg.getint("ImageEncoder", "OutChannels")
         for ls_val in [True, False]:
             for lc_val in [1, 4]:
                 # Denoiser config
@@ -67,8 +70,9 @@ class TestLDASeg(unittest.TestCase):
                 d_cfg.set("Denoiser", "LearnSigma", str(ls_val))
                 d_cfg.set("Denoiser", "LatentChannels", str(lc_val))
                 
-                # Dynamic channels for Prior/Posterior depending on VAE latent + Image Embedding (which is 16 here)
-                d_cfg.set("Distribution", "InputChannels", str(16))
+                # Prior/posterior and denoiser conditioning take the image embedding
+                d_cfg.set("Denoiser", "CondChannels", str(cond_channels))
+                d_cfg.set("Distribution", "InputChannels", str(cond_channels))
                 
                 fd, d_path = tempfile.mkstemp(suffix=".ini")
                 with os.fdopen(fd, 'w') as f:
