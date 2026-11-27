@@ -50,7 +50,7 @@ plausible segmentation.
 ## Installation
 
 ```bash
-git clone <this-repo-url> && cd LDASeg
+git clone https://github.com/DeoGM2911/LDASeg.git && cd LDASeg
 pip install -r requirements.txt   # install the PyTorch build that matches your CUDA version first
 ```
 
