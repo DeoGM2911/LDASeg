@@ -863,7 +863,7 @@ class Denoiser(nn.Module):
     Parameters
     ----------
     latent_channels : int
-        Channels of the noisy latent input (1 for default LDSeg).
+        Channels of the noisy latent input (1 for the default LDASeg config).
     cond_channels : int
         Channels of the image-encoder conditioning embedding (1 for default).
     first_conv_channels : int
@@ -1078,7 +1078,7 @@ def build_models(
     denoiser_res_blocks: int = 2,
     norm_groups: int = 4,
 ):
-    """Build all four LDSeg model components with matching shapes.
+    """Build all four LDASeg model components with matching shapes.
 
     Returns:
         (LabelEncoder, LabelDecoder, ImageEncoder, Denoiser)
@@ -1127,7 +1127,7 @@ def build_models(
 def build_models_from_config(
     config_path: str = "model_config.ini",
 ):
-    """Build all four LDSeg model components from an INI config file.
+    """Build all four LDASeg model components from an INI config file.
 
     Parameters
     ----------

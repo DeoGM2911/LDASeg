@@ -44,7 +44,6 @@ plausible segmentation.
 ├── eval.py                 # evaluation on the test split
 ├── tools/                  # parameter count, sampling benchmark, log plotting
 ├── tests/                  # unit and smoke tests
-├── docs/                   # architecture report, learned-variance notes
 └── scripts/slurm_train.sh  # example SLURM job for the full pipeline
 ```
 
@@ -86,10 +85,10 @@ python train_denoiser.py --config configs/train_denoiser_config.ini  # -> traini
 above by default. The configs reproduce the reported LDASeg architecture: a
 `1 × 16 × 16` latent, a 1-channel image embedding and a fixed reverse-process
 variance (`LearnSigma = False`). Architecture hyperparameters are in `vae_config.ini`,
-`image_encoder_config.ini` and `denoiser_config.ini`. See
-[docs/architecture.md](docs/architecture.md) for per-layer shapes and parameter
-counts, and [docs/learned_variance.md](docs/learned_variance.md) for the
-learned reverse-process variance.
+`image_encoder_config.ini` and `denoiser_config.ini`. To print per-layer output
+shapes and parameter counts for the current configs, run
+`python tools/count_params.py` (add a file path to also save the report as
+Markdown).
 
 To plot a training log:
 
@@ -140,6 +139,8 @@ limited. Every model in the table was trained for at most ~60k iterations,
 far fewer than in the CIMD paper. The CIMD numbers here therefore come from
 our own shorter training and are lower than those reported in the CIMD paper.
 
+As we can see from the qualitative result, the segmentation mask created by LDASeg is better localized while still preserving diversity.
+
 ![Qualitative comparison](assets/qualitative.png)
 
 ## Tests
@@ -159,17 +160,6 @@ python tests/test_train_denoiser.py
   through the CIMD codebase.
 - Problem setup, dataset preparation and evaluation metrics follow
   [CIMD](https://github.com/aimansnigdha/Ambiguous-Medical-Image-Segmentation-using-Diffusion-Models).
-
-## Citation
-
-```bibtex
-@misc{tran2026ldaseg,
-  title  = {LDASeg: Latent Diffusion for Ambiguous Medical Image Segmentation},
-  author = {Tran, Dung Dinh and Chau, Grant and Nguyen, Trung},
-  year   = {2026},
-  note   = {Course project, CS 89.31/189: Deep Learning Generalization and Robustness}
-}
-```
 
 ## License
 

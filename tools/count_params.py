@@ -6,11 +6,11 @@ Parameter count and data-path shape report for the full LDASeg model.
 
 Builds the model from split configs (the same configs used for training),
 traces a dummy input through each component to record per-stage output
-shapes, and writes a Markdown report to ``docs/architecture.md``.
+shapes, and prints a Markdown report (optionally saved to a file).
 
 Usage
 -----
-    python tools/count_params.py
+    python tools/count_params.py [output.md]
 """
 import os
 import sys
@@ -400,9 +400,9 @@ block_breakdown("Posterior", [("Total", nparams(model.posterior))])
 
 # ── Write to file ────────────────────────────────────────────────────────── #
 content = out.getvalue()
-output_path = os.path.join(REPO_ROOT, "docs", "architecture.md")
-with open(output_path, "w", encoding="utf-8", newline="\n") as f:
-    f.write(content)
-
-print(f"Report written to {output_path}")
 print(content)
+if len(sys.argv) > 1:
+    output_path = os.path.abspath(sys.argv[1])
+    with open(output_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(content)
+    print(f"Report written to {output_path}")

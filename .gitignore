@@ -19,3 +19,6 @@ venv/
 
 # OS
 .DS_Store
+
+# SLURM logs
+slurm-*.out
